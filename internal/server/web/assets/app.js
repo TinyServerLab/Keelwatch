@@ -471,6 +471,7 @@
           <p>${(st.channels = st.channels || []).length ? st.channels.map((c) => `<span class="pill ok">${esc(c)}</span>`).join(" ") : '<span class="muted">No channel configured.</span>'}</p>
           <p class="muted small">Supported: ntfy, Discord, Slack, Telegram, generic webhook. Keelwatch sends new findings at or above the configured severity, plus runtime alerts.</p>
           <button class="btn small" id="testn" ${st.channels.length ? "" : "disabled"}>Send test notification</button>
+          ${ui.host ? '<p class="muted small">Agents send their own notifications; configure channels on each agent.</p>' : notifyForm(st.notifyFields || [])}
           <h2 style="margin-top:20px">Falco (optional)</h2>
           <p class="small">${st.falcoReady ? 'Ready. Point Falcosidekick at <code>' + esc(new URL("api/falco", document.baseURI).href) + '</code> with header <code>Authorization: Bearer &lt;KEELWATCH_FALCO_TOKEN&gt;</code>.' : 'Off. Set <code>KEELWATCH_FALCO_TOKEN</code> to accept Falcosidekick webhooks for kernel-level runtime detection.'}</p>
         </div>
@@ -482,6 +483,21 @@
       ${ui.host ? `<div class="card"><h2>Remove this host</h2><p class="muted small">Deletes this host's data from the dashboard and refuses its agent's reports until restored.</p><button class="btn small" id="rm-host">Remove ${esc(ui.host)}</button></div>` : ""}
       <div class="card"><h2>Data</h2><div class="f-actions"><a class="btn small" href="${esc(withHost("/api/export").slice(1))}" download>Export latest report (JSON)</a><button class="btn small" id="logout">Sign out</button></div></div>`;
     const t = $("#testn"); if (t) t.onclick = async () => { try { await api("/api/notify/test", { method: "POST" }); toast("Test sent"); } catch (e) { toast("Failed: " + e.message); } };
+    const saveNotify = async (body, msg) => {
+      try { await api("/api/notify", { method: "PUT", body: JSON.stringify(body) }); toast(msg); renderSettings(); } catch (e) { toast("Not saved: " + e.message); }
+    };
+    const nf = $("#nf"); if (nf) nf.onsubmit = (ev) => {
+      ev.preventDefault();
+      const body = {};
+      $$("input", nf).forEach((i) => { if (i.value.trim()) body[i.name] = i.value.trim(); });
+      if (!Object.keys(body).length) { toast("Nothing to save"); return; }
+      saveNotify(body, "Notification settings saved");
+    };
+    $$("[data-nclear]", view).forEach((b) => b.onclick = () => {
+      const body = {};
+      (st.notifyFields || []).filter((f) => f.channel === b.dataset.nclear).forEach((f) => { body[f.key] = ""; });
+      saveNotify(body, `${b.dataset.nclear}: back to .env values`);
+    });
     $("#logout").onclick = async () => { await api("/api/logout", { method: "POST" }); showLogin(); };
     const rm = $("#rm-host"); if (rm) rm.onclick = () => removeHost(ui.host);
     $$("[data-restore]", view).forEach((b) => b.onclick = async () => {
@@ -489,6 +505,21 @@
       toast(`Restored ${b.dataset.restore}. It reappears after its agent's next scan.`); renderSettings();
     });
     bindFindingActions(view);
+  }
+
+  // Channel settings: saved values win; blank fields fall back to .env. Values are never shown back.
+  function notifyForm(fields) {
+    const hint = { ui: "saved here · type to replace", env: "from .env · type to override", "": "not set" };
+    const chans = [...new Set(fields.map((f) => f.channel))];
+    return `<form id="nf" class="nf" autocomplete="off"><h2 style="margin-top:20px">Channels</h2>
+      <p class="muted small">Values saved here take priority. Leave a field blank to keep its current value; "Use .env" removes the saved values for that channel.</p>
+      ${chans.map((c) => {
+        const fs = fields.filter((f) => f.channel === c);
+        return `<fieldset><legend>${esc(c)}</legend>${fs.map((f) => `<label>${esc(f.label)}
+          <input type="${f.key === "telegramChat" ? "text" : "password"}" name="${esc(f.key)}" autocomplete="new-password" spellcheck="false" placeholder="${esc(hint[f.source] || hint[""])}"></label>`).join("")}
+          ${fs.some((f) => f.source === "ui") ? `<button type="button" class="btn small" data-nclear="${esc(c)}">Use .env</button>` : ""}</fieldset>`;
+      }).join("")}
+      <button class="btn small primary" type="submit">Save channels</button></form>`;
   }
 
   // ---------- boot ----------
@@ -500,7 +531,7 @@
     $("#login").hidden = true; $("#app").hidden = false;
     await refresh();
     clearInterval(poll);
-    poll = setInterval(() => { if (!document.hidden && !$("#modal").open && !document.activeElement.matches("input, select") && !$(".finding[open]")) refresh(); }, 10000);
+    poll = setInterval(() => { if (!document.hidden && !$("#modal").open && !document.activeElement.matches("input, select") && !$(".finding[open]") && !$("#nf input:not(:placeholder-shown)")) refresh(); }, 10000);
   }
   start();
 })();

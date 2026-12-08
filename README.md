@@ -35,6 +35,7 @@ Everything rolls up into a **0–100 posture score** per host, per category and 
 git clone https://github.com/<you>/keelwatch && cd keelwatch
 openssl rand -base64 24 > keelwatch_password.txt
 sudo chown 65532:65532 keelwatch_password.txt && sudo chmod 400 keelwatch_password.txt
+cp .env.example .env   # per-host settings (scan interval, notifications, base path, hub/agent); git-ignored
 docker compose up -d --build
 ```
 
@@ -94,6 +95,10 @@ All settings are environment variables. Any secret can also be given as `NAME_FI
 | `KEELWATCH_DEMO` | `false` | Simulated host |
 | `KEELWATCH_AGENT_TOKENS` | — | Hub: allowed agents as `name=token` pairs (comma or newline separated) |
 | `KEELWATCH_HUB_URL` + `KEELWATCH_HUB_TOKEN` | — | Agent: dashboard to push results to, and this host's token |
+
+### Notification channels from the dashboard
+
+You can also set the ntfy, Discord, Slack, Telegram and webhook channels under **Settings → Channels**, without editing `.env` or restarting. A value saved there overrides the matching environment variable, and any field left blank falls back to it. **Use .env** removes a channel's saved values. Saved values sit in `/data/keelwatch.json` with file mode 0600 and are never sent back to the browser. A channel set only in `.env` can't be switched off from the dashboard.
 
 ### Serving under a sub-path
 

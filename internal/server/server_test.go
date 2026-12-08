@@ -161,6 +161,40 @@ func TestEndToEnd(t *testing.T) {
 	if len(alerts) == 0 || alerts[0].Source != "falco" {
 		t.Errorf("falco alert missing: %+v", alerts)
 	}
+	// Notification channels saved from Settings: validated, persisted, never echoed back.
+	putNotify := func(body string) (int, string) {
+		req, _ := http.NewRequest("PUT", ts.URL+"/api/notify", strings.NewReader(body))
+		req.Header.Set("X-Keelwatch", "1")
+		r, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(r.Body)
+		return r.StatusCode, string(b)
+	}
+	for _, bad := range []string{`{"ntfyURL":"file:///etc/passwd"}`, `{"telegramChat":"x y"}`, `{"nope":"1"}`} {
+		if code, _ := putNotify(bad); code != 400 {
+			t.Errorf("PUT /api/notify %s: %d, want 400", bad, code)
+		}
+	}
+	code, out := putNotify(`{"ntfyURL":" https://ntfy.example/kw-topic "}`)
+	if code != 200 || !strings.Contains(out, `"ntfy"`) || strings.Contains(out, "kw-topic") {
+		t.Errorf("save ntfy: %d %s", code, out)
+	}
+	st.View(func(s *store.State) {
+		if s.Notify.NtfyURL != "https://ntfy.example/kw-topic" {
+			t.Errorf("not persisted: %q", s.Notify.NtfyURL)
+		}
+	})
+	r, _ = c.Get(ts.URL + "/api/settings")
+	b, _ := io.ReadAll(r.Body)
+	if strings.Contains(string(b), "kw-topic") || !strings.Contains(string(b), `"key":"ntfyURL","channel":"ntfy","label":"Topic URL","source":"ui"`) {
+		t.Errorf("settings notifyFields: %s", b)
+	}
+	if code, out := putNotify(`{"ntfyURL":""}`); code != 200 || !strings.Contains(out, `"channels":[]`) {
+		t.Errorf("clear ntfy: %d %s", code, out)
+	}
+
 	// Security headers present.
 	r, _ = c.Get(ts.URL + "/")
 	if !strings.Contains(r.Header.Get("Content-Security-Policy"), "script-src 'self'") {

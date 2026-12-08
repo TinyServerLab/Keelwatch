@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/keelwatch/keelwatch/internal/model"
+	"github.com/keelwatch/keelwatch/internal/notify"
 )
 
 const (
@@ -37,6 +38,8 @@ type State struct {
 	Agent       *AgentInfo                     `json:"agent,omitempty"` // set on the hub for a remote host
 	// RemovedHosts (hub only): agents removed in the UI; their reports are refused until restored.
 	RemovedHosts map[string]time.Time `json:"removedHosts,omitempty"`
+	// Notify holds channel settings saved on the Settings page; empty fields fall back to env.
+	Notify notify.Config `json:"notify"`
 }
 
 // AgentInfo describes the last report a hub received from a remote agent.

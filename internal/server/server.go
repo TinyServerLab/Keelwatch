@@ -128,6 +128,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/alerts/{id}/ack", s.protect(s.ack))
 	mux.Handle("POST /api/alerts/ack-all", s.protect(s.ackAll))
 	mux.Handle("POST /api/notify/test", s.protect(s.testNotify))
+	mux.Handle("PUT /api/notify", s.protect(s.saveNotify))
 	h := securityHeaders(mux)
 	base := s.base()
 	if base == "" {
@@ -354,6 +355,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{
 		"settings":     settings,
 		"channels":     append([]string{}, s.notif.Channels()...),
+		"notifyFields": s.notifyFields(),
 		"suppressed":   sups,
 		"falcoReady":   s.opt.FalcoToken != "",
 		"cveEnabled":   s.eng.CVEEnabled(),
@@ -464,6 +466,60 @@ func (s *Server) testNotify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]bool{"ok": true})
+}
+
+type notifyField struct {
+	Key     string `json:"key"`
+	Channel string `json:"channel"`
+	Label   string `json:"label"`
+	Source  string `json:"source"` // "ui", "env" or "" — values are never sent back
+}
+
+func (s *Server) notifyFields() []notifyField {
+	src := s.notif.Sources()
+	out := make([]notifyField, 0, len(notify.Fields))
+	for _, f := range notify.Fields {
+		out = append(out, notifyField{f.Key, f.Channel, f.Label, src[f.Key]})
+	}
+	return out
+}
+
+// saveNotify stores channel settings from the Settings page. Body: {key: value};
+// a missing key is left unchanged, "" clears the saved value (env applies again).
+func (s *Server) saveNotify(w http.ResponseWriter, r *http.Request) {
+	var in map[string]string
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	fields := map[string]notify.Field{}
+	for _, f := range notify.Fields {
+		fields[f.Key] = f
+	}
+	for k, v := range in {
+		f, ok := fields[k]
+		if !ok {
+			writeErr(w, http.StatusBadRequest, "unknown setting "+k)
+			return
+		}
+		if err := f.Check(strings.TrimSpace(v)); err != nil {
+			writeErr(w, http.StatusBadRequest, f.Channel+" "+strings.ToLower(f.Label)+": "+err.Error())
+			return
+		}
+	}
+	var cfg notify.Config
+	if err := s.st.Update(func(st *store.State) {
+		for k, v := range in {
+			*fields[k].Get(&st.Notify) = strings.TrimSpace(v)
+		}
+		cfg = st.Notify
+	}); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.notif.SetOverride(cfg)
+	s.log.Info("notification settings saved", "channels", s.notif.Channels())
+	writeJSON(w, map[string]any{"channels": append([]string{}, s.notif.Channels()...), "notifyFields": s.notifyFields()})
 }
 
 // falco receives Falcosidekick webhook events.

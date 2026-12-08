@@ -4,3 +4,4 @@ keelwatch_password.txt
 *.txt
 docs
 .github
+.env

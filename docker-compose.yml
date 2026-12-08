@@ -3,7 +3,7 @@
 #   1. openssl rand -base64 24 > keelwatch_password.txt
 #      sudo chown 65532:65532 keelwatch_password.txt && sudo chmod 400 keelwatch_password.txt
 #      (Keelwatch runs as the unprivileged user 65532, so it must own the file)
-#   2. docker compose up -d --build
+#   2. cp .env.example .env   (edit per host), then: docker compose up -d --build
 #   3. open http://127.0.0.1:8090  (log in with the password from step 1)
 #
 # Keelwatch never touches the Docker socket directly. A read-only socket
@@ -50,30 +50,17 @@ services:
     container_name: keelwatch
     restart: unless-stopped
     depends_on: [socket-proxy]
+    # Per-host settings (scan interval, notifications, base path, hub/agent): cp .env.example .env
+    env_file:
+      - path: .env
+        required: false
+    # Wiring tied to this file's mounts/networks/secrets; keep it here.
     environment:
       DOCKER_HOST: tcp://socket-proxy:2375
       KEELWATCH_PASSWORD_FILE: /run/secrets/keelwatch_password
-      KEELWATCH_SCAN_INTERVAL: 30m
       # Folders with your compose/.env files, mounted read-only below
       KEELWATCH_COMPOSE_DIRS: /compose
       KEELWATCH_DAEMON_JSON: /host/etc/docker/daemon.json
-      KEELWATCH_NOTIFY_MIN_SEVERITY: high
-      # Pick any notification channels (all optional):
-      # KEELWATCH_NTFY_URL: https://ntfy.sh/your-private-topic
-      # KEELWATCH_DISCORD_WEBHOOK_FILE: /run/secrets/discord_webhook
-      # KEELWATCH_TELEGRAM_TOKEN_FILE: /run/secrets/telegram_token
-      # KEELWATCH_TELEGRAM_CHAT_ID: "123456789"
-      # KEELWATCH_BASE_URL: https://keelwatch.example.com
-      # Serving under a path, e.g. https://apps.example.com/keelwatch ? Set:
-      KEELWATCH_BASE_PATH: /keelwatch
-      # Multiple hosts (see README "Multiple hosts"):
-      #  on the hub, allow agents (file lines: pi-b=<openssl rand -hex 24>):
-      # KEELWATCH_AGENT_TOKENS_FILE: /run/secrets/agent_tokens
-      #  on an agent host, push to the hub instead (and drop `ports:` below):
-      # KEELWATCH_HUB_URL: https://keelwatch.example.com
-      # KEELWATCH_HUB_TOKEN_FILE: /run/secrets/hub_token
-      # Optional Falco integration (Falcosidekick webhook):
-      # KEELWATCH_FALCO_TOKEN_FILE: /run/secrets/falco_token
     secrets: [keelwatch_password]
     ports:
       - "127.0.0.1:8900:8080"   # localhost only; expose via Cloudflare Tunnel / reverse proxy

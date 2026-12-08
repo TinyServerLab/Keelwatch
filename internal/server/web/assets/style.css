@@ -35,11 +35,8 @@ code { background: var(--surface-2); border: 1px solid var(--line); padding: 0 .
 /* brand */
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .02em; font-size: 16px; padding: 4px 10px 18px; }
 .brand.big { font-size: 22px; padding: 0 0 6px; }
-.mark { width: 22px; height: 22px; border-radius: 6px; background:
-  linear-gradient(var(--accent), var(--accent)) 50% 78% / 2.5px 40% no-repeat,
-  radial-gradient(circle at 50% 18%, var(--amber) 0 2.6px, transparent 3px),
-  linear-gradient(160deg, color-mix(in srgb, var(--accent) 30%, transparent), transparent);
-  border: 1.5px solid var(--accent); }
+.mark { width: 24px; height: 24px; flex: none; } /* same file as the favicon */
+.brand.big .mark { width: 32px; height: 32px; }
 
 /* layout */
 .shell { display: grid; grid-template-columns: 220px 1fr; min-height: 100vh; background: linear-gradient(to right, var(--surface) 219px, var(--line) 219px 220px, transparent 220px); }
@@ -123,7 +120,7 @@ main { min-width: 0; padding: 22px 28px 60px; }
 .chip { font: inherit; font-size: 12px; font-weight: 600; padding: 5px 11px; border-radius: 99px; border: 1px solid var(--line-2); background: var(--surface); color: var(--muted); cursor: pointer; }
 .chip.on { color: var(--text); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .chip b { margin-left: 4px; color: var(--text); }
-input[type=search], input[type=password], select { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line-2); border-radius: 8px; padding: 6px 10px; }
+input[type=search], input[type=password], input[type=text], select { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line-2); border-radius: 8px; padding: 6px 10px; }
 input[type=search] { min-width: 220px; flex: 1; }
 .finding { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
 .finding + .finding { margin-top: 8px; }
@@ -155,6 +152,10 @@ tr.clickable { cursor: pointer; } tr.clickable:hover td { background: var(--surf
 tr.detail td { background: var(--surface-2); padding: 12px 16px; }
 
 /* settings */
+.nf fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px 10px; margin: 0 0 10px; }
+.nf legend { font-weight: 600; padding: 0 4px; }
+.nf label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+.nf input { width: 100%; box-sizing: border-box; }
 dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; }
 dl.kv dt { color: var(--muted); } dl.kv dd { margin: 0; word-break: break-word; }
 

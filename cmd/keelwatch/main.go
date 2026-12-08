@@ -184,6 +184,7 @@ func build(ctx context.Context, log *slog.Logger) (*setup, error) {
 		TelegramToken: secret("KEELWATCH_TELEGRAM_TOKEN"), TelegramChat: env("KEELWATCH_TELEGRAM_CHAT_ID", ""),
 		WebhookURL: secret("KEELWATCH_WEBHOOK_URL"),
 	})
+	st.View(func(s *store.State) { n.SetOverride(s.Notify) })
 	eng := engine.New(cfg, dc, reg, cve, st, n, log)
 	return &setup{eng: eng, st: st, notif: n, cfg: cfg, demo: demoMode, trivy: trivyBin, dockerH: dockerHost, dataDir: dataDir}, nil
 }
