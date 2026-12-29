@@ -157,6 +157,9 @@ type ImageScan struct {
 	Fixable   int            `json:"fixable"`
 	CVEs      []CVE          `json:"cves"`    // top N, sorted
 	Secrets   []string       `json:"secrets"` // redacted descriptions
+	// Set when a later scan failed and this older result was kept.
+	LastError string    `json:"lastError,omitempty"`
+	FailedAt  time.Time `json:"failedAt,omitzero"`
 }
 
 type UpdateStatus struct {
@@ -167,6 +170,9 @@ type UpdateStatus struct {
 	NewestTag  string    `json:"newestTag,omitempty"`
 	Bump       string    `json:"bump,omitempty"` // patch|minor|major
 	RemoteDigs string    `json:"remoteDigest,omitempty"`
+	// Set when a later check failed and this older result was kept.
+	LastError string    `json:"lastError,omitempty"`
+	FailedAt  time.Time `json:"failedAt,omitzero"`
 }
 
 type ContainerView struct {

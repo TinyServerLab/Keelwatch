@@ -149,7 +149,7 @@ func (e *Engine) ScanOnce(ctx context.Context) (*model.Snapshot, error) {
 		for len(e.cveQ) > 0 {
 			j := <-e.cveQ
 			res := e.cve.Scan(ctx, j.ref, j.id)
-			_ = e.st.Update(func(s *store.State) { s.ImageScans[j.id] = res })
+			e.saveCVE(res, j.id)
 			e.queued.Delete(j.id)
 		}
 		if snap, err = e.scan(ctx); err != nil {
@@ -328,10 +328,15 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 			umu.Lock()
 			cur := updates[r.ref]
 			umu.Unlock()
-			if cur != nil && now.Sub(cur.CheckedAt) < e.cfg.RegistryTTL {
+			if cur != nil && !due(now, cur.CheckedAt, cur.FailedAt, updateFailed(cur), e.cfg.RegistryTTL) {
 				return
 			}
 			st := e.reg.Check(ctx, r.ref, imgByID[r.id].RepoDigests)
+			if updateFailed(st) && cur != nil && !updateFailed(cur) {
+				kept := *cur
+				kept.LastError, kept.FailedAt = st.Error, st.CheckedAt
+				st = &kept
+			}
 			umu.Lock()
 			updates[r.ref] = st
 			umu.Unlock()
@@ -347,7 +352,7 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 			findings = append(findings, scan.ImageScanRules(s)...)
 		}
 		if e.CVEEnabled() {
-			if s := scans[r.id]; s == nil || now.Sub(s.ScannedAt) > e.cfg.CVETTL {
+			if s := scans[r.id]; s == nil || due(now, s.ScannedAt, s.FailedAt, s.Error != "", e.cfg.CVETTL) {
 				e.enqueueCVE(r.ref, r.id)
 			}
 		}
@@ -611,6 +616,34 @@ func (e *Engine) watchEvents(ctx context.Context) {
 	}
 }
 
+// retryAfter is how soon a failed registry check or CVE scan is tried again.
+const retryAfter = time.Hour
+
+// due reports whether a cached check should run again. checked is the time of the
+// result, failed whether it is an error, failedAt the last failure since a good result.
+func due(now, checked, failedAt time.Time, failed bool, ttl time.Duration) bool {
+	retry := min(ttl, retryAfter)
+	if failed {
+		return now.Sub(checked) >= retry
+	}
+	return now.Sub(checked) >= ttl && now.Sub(failedAt) >= retry
+}
+
+// updateFailed is false for an answer that only lacks a local digest to compare with.
+func updateFailed(u *model.UpdateStatus) bool { return u.Error != "" && u.RemoteDigs == "" }
+
+// saveCVE stores a scan result. A failed scan does not replace a good one.
+func (e *Engine) saveCVE(res *model.ImageScan, id string) {
+	_ = e.st.Update(func(s *store.State) {
+		if old := s.ImageScans[id]; res.Error != "" && old != nil && old.Error == "" {
+			kept := *old // copy: snapshots share the old one
+			kept.LastError, kept.FailedAt = res.Error, res.ScannedAt
+			res = &kept
+		}
+		s.ImageScans[id] = res
+	})
+}
+
 func (e *Engine) enqueueCVE(ref, id string) {
 	if _, loaded := e.queued.LoadOrStore(id, true); loaded {
 		return
@@ -633,7 +666,7 @@ func (e *Engine) cveWorker(ctx context.Context) {
 			if res.Error != "" {
 				e.log.Warn("CVE scan failed", "image", j.ref, "err", res.Error)
 			}
-			_ = e.st.Update(func(s *store.State) { s.ImageScans[j.id] = res })
+			e.saveCVE(res, j.id)
 			e.queued.Delete(j.id)
 			if len(e.cveQ) == 0 {
 				e.Trigger()
