@@ -395,20 +395,24 @@
   }
 
   // ---------- images ----------
+  // Marks a kept older result whose latest recheck failed.
+  function recheckFailed(r) {
+    return r.lastError ? `<div class="c-high small" style="white-space:nowrap" title="${esc(r.lastError)}">last check failed ${ago(r.failedAt)}</div>` : "";
+  }
   function updBadge(u) {
     if (!u) return '<span class="muted small">not checked</span>';
     if (u.error) return `<span class="muted small" title="${esc(u.error)}">unknown</span>`;
     const parts = [];
     if (u.bump) parts.push(`<span class="pill ${u.bump === "patch" ? "medium" : "low"}">${esc(u.bump)} → ${esc(u.newestTag)}</span>`);
     if (u.digestNew) parts.push('<span class="pill medium">new build</span>');
-    return parts.join(" ") || '<span class="pill ok">current</span>';
+    return (parts.join(" ") || '<span class="pill ok">current</span>') + recheckFailed(u);
   }
   function cveCell(im) {
     if (!S.cveEnabled && !im.scan) return '<span class="muted small">Trivy off</span>';
     if (!im.scan) return im.inUseBy && im.inUseBy.length ? '<span class="muted small"><span class="spin"></span>queued</span>' : '<span class="muted small">—</span>';
     if (im.scan.error) return `<span class="c-high small" title="${esc(im.scan.error)}">scan failed</span>`;
     const c = im.scan.counts || {};
-    return `<button class="btn small" data-cve="${esc(im.id)}" data-ref="${esc(im.ref)}">${counts(c)}</button>`;
+    return `<button class="btn small" data-cve="${esc(im.id)}" data-ref="${esc(im.ref)}">${counts(c)}</button>${recheckFailed(im.scan)}`;
   }
   function renderImages() {
     const ims = S.snapshot.images;
