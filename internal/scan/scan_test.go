@@ -178,6 +178,7 @@ func TestEventAlertOnlyIgnoresTheExactHealthcheck(t *testing.T) {
 	}
 	script := health(nil, "CMD", "healthcheck.sh", "--connect")
 	curl := health(nil, "CMD-SHELL", "curl -f http://localhost/health || exit 1")
+	padded := health(nil, "CMD-SHELL", "  curl -f localhost ")
 	bash := health([]string{"/bin/bash", "-o", "pipefail", "-c"}, "CMD-SHELL", "curl -f localhost | grep ok")
 	for _, tc := range []struct {
 		hc, cmd string
@@ -189,6 +190,8 @@ func TestEventAlertOnlyIgnoresTheExactHealthcheck(t *testing.T) {
 		{curl, "/bin/sh -c curl -f http://localhost/health || exit 1", false},
 		{curl, "/bin/sh -c curl -f http://localhost/health || exit 1; cat /run/secrets/db", true},
 		{curl, "sh", true},
+		{padded, "/bin/sh -c   curl -f localhost ", false},
+		{padded, "curl -f localhost --upload-file /etc/passwd", true},
 		{bash, "/bin/bash -o pipefail -c curl -f localhost | grep ok", false},
 		{bash, "bash", true},
 	} {

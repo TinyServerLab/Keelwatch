@@ -129,7 +129,7 @@ func EventAlert(ev docker.Event, healthCmds map[string]string) *model.Alert {
 	switch action {
 	case "exec_start":
 		cmd := strings.TrimSpace(arg)
-		if hc := healthCmds[name]; hc != "" && (cmd == hc || cmd == "/bin/sh -c "+hc) {
+		if hc := healthCmds[name]; hc != "" && (cmd == strings.TrimSpace(hc) || cmd == strings.TrimSpace("/bin/sh -c "+hc)) {
 			return nil
 		}
 		exe := procName(cmd)
@@ -196,5 +196,5 @@ func HealthCmd(c docker.ContainerJSON) string {
 	if t[0] == "CMD-SHELL" && len(c.Config.Shell) > 0 { // otherwise Docker uses /bin/sh -c
 		cmd = append(append([]string{}, c.Config.Shell...), cmd...)
 	}
-	return strings.TrimSpace(strings.Join(cmd, " "))
+	return strings.Join(cmd, " ") // untrimmed: the exec event keeps the same spaces
 }
