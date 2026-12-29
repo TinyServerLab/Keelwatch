@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -145,6 +146,10 @@ func (n *Notifier) Channels() []string {
 
 func (n *Notifier) Enabled() bool { return len(n.Channels()) > 0 }
 
+// ErrPartial is part of Send's error when at least one channel did accept the message.
+var ErrPartial = errors.New("other channels were notified")
+
+// Send posts m to every configured channel and joins their errors.
 func (n *Notifier) Send(ctx context.Context, m Message) error {
 	cfg := n.cfg()
 	var errs []error
@@ -187,7 +192,11 @@ func (n *Notifier) Send(ctx context.Context, m Message) error {
 		b, _ := json.Marshal(m)
 		errs = append(errs, n.post(ctx, u, "application/json", b, nil))
 	}
-	return errors.Join(errs...)
+	err := errors.Join(errs...)
+	if err != nil && slices.Contains(errs, nil) {
+		err = errors.Join(err, ErrPartial)
+	}
+	return err
 }
 
 func (n *Notifier) post(ctx context.Context, u, ct string, body []byte, headers map[string]string) error {

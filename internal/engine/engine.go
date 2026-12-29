@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -46,6 +47,7 @@ type Engine struct {
 	trig   chan struct{}
 	cveQ   chan cveJob
 	queued sync.Map // image id -> bool
+	sendMu sync.Mutex
 
 	hmu        sync.RWMutex
 	healthCmds map[string]string
@@ -133,7 +135,8 @@ func (e *Engine) ScanNow(ctx context.Context) {
 		return
 	}
 	snap.DurationMs = time.Since(start).Milliseconds()
-	e.commit(ctx, snap)
+	toNotify := e.commit(ctx, snap)
+	go e.sendFindings(ctx, snap, toNotify)
 	e.log.Info("scan complete", "score", snap.Score, "findings", len(snap.Findings), "containers", len(snap.Containers), "ms", snap.DurationMs)
 }
 
@@ -157,7 +160,7 @@ func (e *Engine) ScanOnce(ctx context.Context) (*model.Snapshot, error) {
 		}
 	}
 	snap.DurationMs = time.Since(start).Milliseconds()
-	e.commit(ctx, snap)
+	e.sendFindings(ctx, snap, e.commit(ctx, snap)) // wait: the CLI exits right after this
 	return snap, nil
 }
 
@@ -493,8 +496,8 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 	return snap, nil
 }
 
-// commit merges first-seen/suppression state, scores, notifies and saves.
-func (e *Engine) commit(ctx context.Context, snap *model.Snapshot) {
+// commit merges first-seen/suppression state, scores and saves. It returns the findings still to be announced.
+func (e *Engine) commit(ctx context.Context, snap *model.Snapshot) []model.Finding {
 	var toNotify []model.Finding
 	_ = e.st.Update(func(s *store.State) {
 		live := map[string]bool{}
@@ -514,7 +517,6 @@ func (e *Engine) commit(ctx context.Context, snap *model.Snapshot) {
 			if !f.Suppressed && f.Severity.Rank() >= e.cfg.NotifyMinSev.Rank() && f.Rule != "runtime-alert" {
 				if _, done := s.NotifiedIDs[f.ID]; !done {
 					toNotify = append(toNotify, *f)
-					s.NotifiedIDs[f.ID] = snap.ScannedAt
 				}
 			}
 		}
@@ -535,15 +537,31 @@ func (e *Engine) commit(ctx context.Context, snap *model.Snapshot) {
 			Overdue: snap.Debt.Overdue, DebtDays: snap.Debt.DebtDays})
 		s.Snapshot = snap
 	})
-	if len(toNotify) > 0 && e.notif != nil && e.notif.Enabled() {
-		go e.sendFindings(ctx, snap, toNotify)
-	}
 	if e.cfg.AfterCommit != nil {
 		go e.cfg.AfterCommit(ctx)
 	}
+	return toNotify
 }
 
-func (e *Engine) sendFindings(ctx context.Context, snap *model.Snapshot, fs []model.Finding) {
+// sendFindings announces findings and marks them as notified once a channel
+// accepted the message; otherwise the next scan tries again.
+func (e *Engine) sendFindings(ctx context.Context, snap *model.Snapshot, pending []model.Finding) {
+	if len(pending) == 0 || e.notif == nil || !e.notif.Enabled() {
+		return
+	}
+	e.sendMu.Lock() // a slow send can overlap the next scan; don't announce the same finding twice
+	defer e.sendMu.Unlock()
+	var fs []model.Finding
+	e.st.View(func(s *store.State) {
+		for _, f := range pending {
+			if _, done := s.NotifiedIDs[f.ID]; !done {
+				fs = append(fs, f)
+			}
+		}
+	})
+	if len(fs) == 0 {
+		return
+	}
 	scan.SortFindings(fs)
 	var b strings.Builder
 	max := 8
@@ -557,7 +575,17 @@ func (e *Engine) sendFindings(ctx context.Context, snap *model.Snapshot, fs []mo
 	title := fmt.Sprintf("Keelwatch [%s]: %d new issue(s), score %d (%s)", orHost(snap.Host.Name), len(fs), snap.Score, snap.Grade)
 	if err := e.notif.Send(ctx, notify.Message{Title: title, Body: b.String(), Severity: string(fs[0].Severity), URL: e.cfg.BaseURL}); err != nil {
 		e.log.Warn("notify failed", "err", err)
+		if !errors.Is(err, notify.ErrPartial) {
+			return
+		}
 	}
+	_ = e.st.Update(func(s *store.State) {
+		for _, f := range fs {
+			if _, open := s.FirstSeen[f.ID]; open { // resolved meanwhile: announce it again if it returns
+				s.NotifiedIDs[f.ID] = snap.ScannedAt
+			}
+		}
+	})
 }
 
 // AddAlert stores a runtime alert (deduplicated) and notifies if severe.

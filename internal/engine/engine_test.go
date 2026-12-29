@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -103,4 +105,42 @@ func TestFailedChecks(t *testing.T) {
 	if f.cve.Load() == cve || f.reg.Load() == reg {
 		t.Error("failed checks were not retried well before the TTL")
 	}
+}
+
+// A finding counts as announced only once a channel has accepted the message.
+func TestNotifyRetry(t *testing.T) {
+	var hits atomic.Int32
+	var status atomic.Int32
+	status.Store(http.StatusServiceUnavailable)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(int(status.Load()))
+	}))
+	defer srv.Close()
+	broken := httptest.NewServer(http.NotFoundHandler())
+	defer broken.Close()
+
+	n := notify.New(notify.Config{})
+	e, st := demoEngine(t, Config{}, &fakeSource{now: time.Now().UTC()}, n)
+	scan := func(when string, wantHits int32, wantMarked bool) {
+		t.Helper()
+		if _, err := e.ScanOnce(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if hits.Load() != wantHits {
+			t.Errorf("%s: %d messages sent, want %d", when, hits.Load(), wantHits)
+		}
+		st.View(func(s *store.State) {
+			if (len(s.NotifiedIDs) > 0) != wantMarked {
+				t.Errorf("%s: %d findings marked as notified, want any=%v", when, len(s.NotifiedIDs), wantMarked)
+			}
+		})
+	}
+	scan("no channel", 0, false)
+	n.SetOverride(notify.Config{WebhookURL: srv.URL})
+	scan("server down", 1, false)
+	status.Store(http.StatusOK)
+	n.SetOverride(notify.Config{WebhookURL: srv.URL, NtfyURL: broken.URL}) // one dead channel must not cause repeats
+	scan("server back", 2, true)
+	scan("already sent", 2, true)
 }
