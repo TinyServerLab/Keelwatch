@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -56,5 +57,33 @@ func TestFieldCheck(t *testing.T) {
 		if get(k).Check(v) == nil {
 			t.Errorf("%s=%q accepted", k, v)
 		}
+	}
+}
+
+func TestErrorsNeverContainTheWebhookSecret(t *testing.T) {
+	refuse := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	defer refuse.Close()
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	host := strings.TrimPrefix(down.URL, "http://")
+	for _, u := range []string{
+		down.URL + "/hooks/s3cr3t",
+		"http://me:s3cr3t@" + host + "/x",
+		down.URL + "?token=s3cr3t",
+		"http://me:s3cr3t@" + strings.TrimPrefix(refuse.URL, "http://"),
+		"http://example.com:s3cr3t/x", // not a valid URL
+		"http://example.com/s3cr3t\x7f",
+	} {
+		err := New(Config{WebhookURL: u}).Send(context.Background(), Message{Title: "t"})
+		if err == nil {
+			t.Fatalf("%q: no error", u)
+		}
+		if strings.Contains(err.Error(), "s3cr3t") {
+			t.Errorf("secret in error: %v", err)
+		}
+	}
+	err := New(Config{WebhookURL: down.URL + "/x"}).Send(context.Background(), Message{})
+	if !strings.Contains(err.Error(), host) || !strings.Contains(err.Error(), "refused") {
+		t.Errorf("error should still name the host and the cause: %v", err)
 	}
 }

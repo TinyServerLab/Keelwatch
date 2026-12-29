@@ -193,7 +193,7 @@ func (n *Notifier) Send(ctx context.Context, m Message) error {
 func (n *Notifier) post(ctx context.Context, u, ct string, body []byte, headers map[string]string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return errors.New("a notification URL is not valid") // err quotes the URL, which holds the secret
 	}
 	req.Header.Set("Content-Type", ct)
 	for k, v := range headers {
@@ -201,19 +201,17 @@ func (n *Notifier) post(ctx context.Context, u, ct string, body []byte, headers 
 	}
 	resp, err := n.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s: %w", host(u), err)
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err // ue itself prints the full URL, which holds the secret
+		}
+		return fmt.Errorf("%s: %w", req.URL.Host, err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("%s: %s", host(u), resp.Status)
+		return fmt.Errorf("%s: %s", req.URL.Host, resp.Status)
 	}
 	return nil
-}
-
-func host(u string) string {
-	u = strings.TrimPrefix(strings.TrimPrefix(u, "https://"), "http://")
-	h, _, _ := strings.Cut(u, "/")
-	return h
 }
 
 func trim(s string, n int) string {
