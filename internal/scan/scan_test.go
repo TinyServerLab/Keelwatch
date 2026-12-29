@@ -169,6 +169,37 @@ func TestEventAlertIgnoresHealthchecks(t *testing.T) {
 	}
 }
 
+func TestEventAlertOnlyIgnoresTheExactHealthcheck(t *testing.T) {
+	health := func(shell []string, test ...string) string {
+		var c docker.ContainerJSON
+		c.Config.Shell = shell
+		c.Config.Healthcheck = &struct{ Test []string }{test}
+		return HealthCmd(c)
+	}
+	script := health(nil, "CMD", "healthcheck.sh", "--connect")
+	curl := health(nil, "CMD-SHELL", "curl -f http://localhost/health || exit 1")
+	bash := health([]string{"/bin/bash", "-o", "pipefail", "-c"}, "CMD-SHELL", "curl -f localhost | grep ok")
+	for _, tc := range []struct {
+		hc, cmd string
+		alert   bool
+	}{
+		{script, "healthcheck.sh --connect", false},
+		{script, "sh", true},
+		{script, "healthcheck.sh", true},
+		{curl, "/bin/sh -c curl -f http://localhost/health || exit 1", false},
+		{curl, "/bin/sh -c curl -f http://localhost/health || exit 1; cat /run/secrets/db", true},
+		{curl, "sh", true},
+		{bash, "/bin/bash -o pipefail -c curl -f localhost | grep ok", false},
+		{bash, "bash", true},
+	} {
+		ev := docker.Event{Type: "container", Action: "exec_start: " + tc.cmd, Time: time.Now().Unix()}
+		ev.Actor.Attributes = map[string]string{"name": "web"}
+		if got := EventAlert(ev, map[string]string{"web": tc.hc}) != nil; got != tc.alert {
+			t.Errorf("health check %q, exec %q: alert=%v, want %v", tc.hc, tc.cmd, got, tc.alert)
+		}
+	}
+}
+
 func TestScoreBehaviour(t *testing.T) {
 	snap := &model.Snapshot{Containers: []model.ContainerView{{ID: "a", ImageID: "i"}}}
 	Score(snap)
