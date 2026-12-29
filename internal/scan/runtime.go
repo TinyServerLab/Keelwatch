@@ -38,22 +38,22 @@ func ProcessRules(c docker.ContainerJSON, cmds []string, baseline map[string]boo
 			b.addD("proc-miner", exe, model.CatRuntime, model.SevCritical, "",
 				"Crypto-miner process running",
 				"A process matching known mining software is running. This almost always means the container (or the image) is compromised.",
-				"Stop the container now (`docker stop "+name+"`), keep it for forensics (`docker commit`), rotate any secrets it had, and rebuild from a trusted image. Check how it got in: exposed ports, docker.sock, outdated image.", truncate(cmd, 200))
+				"Stop the container now (`docker stop "+name+"`), keep it for forensics (`docker commit`), rotate any secrets it had, and rebuild from a trusted image. Check how it got in: exposed ports, docker.sock, outdated image.", truncate(redactCmd(cmd), 200))
 		case revShell.MatchString(cmd):
 			b.addD("proc-revshell", exe, model.CatRuntime, model.SevCritical, "",
 				"Reverse-shell pattern in a running process",
 				"The command line looks like an attacker's remote shell.",
-				"Isolate the container (`docker network disconnect`), capture `docker top` and `docker diff`, then rebuild and rotate credentials.", truncate(cmd, 200))
+				"Isolate the container (`docker network disconnect`), capture `docker top` and `docker diff`, then rebuild and rotate credentials.", truncate(redactCmd(cmd), 200))
 		case dlExec.MatchString(cmd):
 			b.addD("proc-dlexec", exe, model.CatRuntime, model.SevHigh, "",
 				"Download-and-execute command running",
 				"A process is piping a download straight into a shell, a common payload-delivery step.",
-				"Confirm whether this is expected (some install scripts do it). If not, treat the container as compromised.", truncate(cmd, 200))
+				"Confirm whether this is expected (some install scripts do it). If not, treat the container as compromised.", truncate(redactCmd(cmd), 200))
 		case attackTls.MatchString(cmd):
 			b.addD("proc-attacktool", exe, model.CatRuntime, model.SevHigh, "",
 				"Offensive/tunnelling tool running: "+exe,
 				"Scanners and tunnelling tools are rarely part of a normal app.",
-				"Verify who started it (`docker logs`, exec history in Runtime alerts).", truncate(cmd, 200))
+				"Verify who started it (`docker logs`, exec history in Runtime alerts).", truncate(redactCmd(cmd), 200))
 		}
 	}
 	if !learning && baseline != nil {
@@ -134,12 +134,12 @@ func EventAlert(ev docker.Event, healthCmds map[string]string) *model.Alert {
 		}
 		exe := procName(cmd)
 		if shells[exe] && !strings.Contains(cmd, " -c ") {
-			return mk(model.SevHigh, "Interactive shell opened in "+name, "docker exec: "+truncate(cmd, 200))
+			return mk(model.SevHigh, "Interactive shell opened in "+name, "docker exec: "+truncate(redactCmd(cmd), 200))
 		}
 		if minerRe.MatchString(cmd) || revShell.MatchString(cmd) || dlExec.MatchString(cmd) {
-			return mk(model.SevCritical, "Malicious-looking command executed in "+name, "docker exec: "+truncate(cmd, 200))
+			return mk(model.SevCritical, "Malicious-looking command executed in "+name, "docker exec: "+truncate(redactCmd(cmd), 200))
 		}
-		return mk(model.SevMedium, "Command executed in "+name, "docker exec: "+truncate(cmd, 200))
+		return mk(model.SevMedium, "Command executed in "+name, "docker exec: "+truncate(redactCmd(cmd), 200))
 	case "oom":
 		return mk(model.SevHigh, name+" was OOM-killed", "The kernel killed the container for exceeding its memory.")
 	case "die":

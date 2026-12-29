@@ -52,6 +52,44 @@ func Redact(v string) string {
 	return fmt.Sprintf("%s… (%d chars, sha256:%s)", shown, len(v), hex.EncodeToString(h[:4]))
 }
 
+// Places a command line carries a secret. Groups 1 and 2 are kept, the value between them is replaced.
+// shortcut: events lose the original quoting and programs name flags freely, so this is best effort;
+// add a pattern when a new client turns up.
+var cmdSecretRes = func() []*regexp.Regexp {
+	const (
+		name  = `[\w.-]*(?:pass|pwd|secret|token|credential|jwt|(?:api|access|auth|private|encryption|[_-])[_-]?key)[\w.-]*`
+		value = `(?:"[^"]*"|'[^']*'|\S+)`
+	)
+	var out []*regexp.Regexp
+	for _, p := range []string{
+		`(?i)(-----BEGIN [A-Z ]*PRIVATE KEY).*`,
+		`(://[^:\s/@]*:)\S+(@)`,                                                    // scheme://user:value@host
+		`(?i)(` + name + `["']?\s*[=:]\s*)` + value,                                // PGPASSWORD=value, --token=value, "password":"value"
+		`(?i)(\s-` + name + `\s+)(?:"[^"]*"|'[^']*'|[^\s-]\S*|-[^\s-]\S*)`,         // --password value, but not --password --next-flag
+		`(?i)(\b(?:bearer|basic|password|requirepass|identified\s+by)\s+)` + value, // Authorization header, SQL, redis
+		`(\b(?:mysql|mariadb)\S*\s(?:.*?\s)?-p)` + value,                           // -pvalue; a space means "prompt"
+		`(\b(?:mongo\w*|sshpass)\s(?:.*?\s)?-p\s*)` + value,                        // -p value
+		`(\bredis-cli\s(?:.*?\s)?-a\s*)` + value,                                   // -a value
+		`(\b(?:curl|wget)\s(?:.*?\s)?(?:-u\s*|--user[\s=]+)["']?[^\s:]+:)` + value, // -u user:value
+	} {
+		out = append(out, regexp.MustCompile(`(?s)`+p))
+	}
+	return out
+}()
+
+// redactCmd removes credentials from a command line before it is stored, shown or sent.
+func redactCmd(cmd string) string {
+	for _, p := range secretPatterns {
+		if p.Name != "Private key" && p.Name != "Database URL with password" { // handled below, keeping the context
+			cmd = p.Re.ReplaceAllString(cmd, "[redacted]")
+		}
+	}
+	for _, re := range cmdSecretRes {
+		cmd = re.ReplaceAllString(cmd, "${1}[redacted]${2}")
+	}
+	return cmd
+}
+
 type secretHit struct {
 	Key      string
 	Kind     string // pattern name, "plaintext secret" or "weak default"

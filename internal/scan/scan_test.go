@@ -200,6 +200,57 @@ func TestEventAlertOnlyIgnoresTheExactHealthcheck(t *testing.T) {
 	}
 }
 
+func TestCommandSecretsAreRedacted(t *testing.T) {
+	const pw = "S3cretPw"
+	for _, cmd := range []string{
+		"mysqldump -uroot -p" + pw + " app",
+		"mariadb-dump -u root -p'" + pw + " two' app",
+		"mysql --password=" + pw + " -e status",
+		"mysql --user root --password " + pw,
+		"mongodump -u root -p " + pw + " --db app",
+		"redis-cli -a " + pw + " ping",
+		"redis-cli CONFIG SET requirepass " + pw,
+		"sshpass -p " + pw + " ssh host",
+		"curl -u admin:" + pw + " http://localhost",
+		"curl -H Authorization: Bearer " + pw + " http://localhost",
+		"curl -H X-Api-Key: " + pw + " http://localhost",
+		`curl -d {"password":"` + pw + `"} http://localhost`,
+		"sh -c PGPASSWORD=" + pw + " pg_dump app",
+		"env MYSQL_PWD=" + pw + " mysql",
+		"app --db-token --api-key " + pw,
+		"psql postgres://app:" + pw + "@db/app",
+		"redis-cli -u redis://:" + pw + "@cache",
+		"psql -c ALTER USER app PASSWORD '" + pw + "'",
+		"echo -----BEGIN PRIVATE KEY----- " + pw,
+		"echo ghp_" + strings.Repeat("a", 30) + pw,
+		"bash -c " + strings.Repeat("x", 170) + " ghp_S3c" + strings.Repeat("a", 40), // straddles the 200-byte cut
+		"xmrig -o stratum+tcp://pool:3333 --pass=" + pw,                              // the malicious-command path
+	} {
+		ev := docker.Event{Type: "container", Action: "exec_start: " + cmd, Time: time.Now().Unix()}
+		ev.Actor.Attributes = map[string]string{"name": "db"}
+		if a := EventAlert(ev, nil); a == nil || strings.Contains(a.Detail, "S3c") {
+			t.Errorf("exec alert for %q: %+v", cmd, a)
+		}
+		var c docker.ContainerJSON
+		c.Name = "/db"
+		fs, _ := ProcessRules(c, []string{"nmap " + cmd}, nil, true)
+		if len(fs) == 0 {
+			t.Errorf("no finding for nmap %q", cmd)
+		}
+		for _, f := range fs {
+			if strings.Contains(f.Evidence+f.Detail+f.Title, "S3c") {
+				t.Errorf("process finding for %q leaks: %s", cmd, f.Evidence)
+			}
+		}
+	}
+	// Ordinary commands stay readable.
+	for _, cmd := range []string{"mkdir -p /srv/app", "ssh -p 22 host", "mysql -P 3306 -h db app", "cat /run/secrets/db", "ls -la /tmp", "curl -f http://localhost:8080/health"} {
+		if got := redactCmd(cmd); got != cmd {
+			t.Errorf("redactCmd(%q) = %q", cmd, got)
+		}
+	}
+}
+
 func TestScoreBehaviour(t *testing.T) {
 	snap := &model.Snapshot{Containers: []model.ContainerView{{ID: "a", ImageID: "i"}}}
 	Score(snap)
