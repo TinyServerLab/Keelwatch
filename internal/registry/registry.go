@@ -103,6 +103,9 @@ func (c *HTTPChecker) Check(ctx context.Context, refStr string, localDigests []s
 		if err == nil {
 			if best, bump := newestTag(cur, tags); best != "" {
 				st.NewestTag, st.Bump = best, bump
+				if line, bump := sameLineTag(cur, tags); line != best {
+					st.LineTag, st.LineBump = line, bump
+				}
 			}
 		}
 	}
@@ -276,13 +279,37 @@ func cmpNums(a, b []int) int {
 	return 0
 }
 
+var digitsRe = regexp.MustCompile(`\d+`)
+var archRe = regexp.MustCompile(`(?i)arm|amd|x86|386`)
+
+// cmpSuffix compares suffixes that differ only in their numbers, such as
+// -alpine3.20 and -alpine3.21. ok is false for a different variant.
+func cmpSuffix(a, b string) (c int, ok bool) {
+	if a != b && archRe.MatchString(b) || digitsRe.ReplaceAllString(a, "#") != digitsRe.ReplaceAllString(b, "#") {
+		return 0, false
+	}
+	var na, nb []int
+	for _, d := range digitsRe.FindAllString(a, -1) {
+		n, _ := strconv.Atoi(d)
+		na = append(na, n)
+	}
+	for _, d := range digitsRe.FindAllString(b, -1) {
+		n, _ := strconv.Atoi(d)
+		nb = append(nb, n)
+	}
+	return cmpNums(na, nb), true
+}
+
 // newestTag finds the highest tag with the same shape (prefix, component
-// count and suffix) as cur, and classifies the bump.
+// count and suffix, whose numbers may be newer) as cur, and classifies the bump.
 func newestTag(cur version, tags []string) (string, string) {
 	var cands []version
 	for _, t := range tags {
 		v, ok := parseVersion(t)
-		if !ok || v.prefix != cur.prefix || v.suffix != cur.suffix || len(v.nums) != len(cur.nums) {
+		if !ok || v.prefix != cur.prefix || len(v.nums) != len(cur.nums) {
+			continue
+		}
+		if c, same := cmpSuffix(v.suffix, cur.suffix); !same || c < 0 {
 			continue
 		}
 		if cmpNums(v.nums, cur.nums) > 0 {
@@ -292,7 +319,17 @@ func newestTag(cur version, tags []string) (string, string) {
 	if len(cands) == 0 {
 		return "", ""
 	}
-	sort.Slice(cands, func(i, j int) bool { return cmpNums(cands[i].nums, cands[j].nums) > 0 })
+	sort.Slice(cands, func(i, j int) bool {
+		a, b := cands[i], cands[j]
+		if (a.suffix == cur.suffix) != (b.suffix == cur.suffix) {
+			return a.suffix == cur.suffix // the variant in use, e.g. -jdk17, as long as it gets updates
+		}
+		if c := cmpNums(a.nums, b.nums); c != 0 {
+			return c > 0
+		}
+		c, _ := cmpSuffix(a.suffix, b.suffix)
+		return c > 0
+	})
 	best := cands[0]
 	bump := "patch"
 	switch {
@@ -302,4 +339,21 @@ func newestTag(cur version, tags []string) (string, string) {
 		bump = "minor"
 	}
 	return best.raw, bump
+}
+
+// sameLineTag finds the newest update closest to cur: same major.minor if there
+// is one, else same major. It is the update that is safest to apply.
+func sameLineTag(cur version, tags []string) (string, string) {
+	for keep := len(cur.nums) - 1; keep > 0; keep-- {
+		var line []string
+		for _, t := range tags {
+			if v, ok := parseVersion(t); ok && len(v.nums) >= keep && cmpNums(v.nums[:keep], cur.nums) == 0 {
+				line = append(line, t)
+			}
+		}
+		if best, bump := newestTag(cur, line); best != "" {
+			return best, bump
+		}
+	}
+	return "", ""
 }

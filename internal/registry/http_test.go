@@ -43,7 +43,7 @@ func TestHTTPCheckerTokenFlowAndPaging(t *testing.T) {
 	if st.Error != "" {
 		t.Fatal(st.Error)
 	}
-	if !st.DigestNew || st.NewestTag != "1.3.0" || st.Bump != "minor" {
+	if !st.DigestNew || st.NewestTag != "1.3.0" || st.Bump != "minor" || st.LineTag != "1.2.4" || st.LineBump != "patch" {
 		t.Fatalf("unexpected status %+v", st)
 	}
 	st = c.Check(context.Background(), host+"/me/app:1.2.3", []string{host + "/me/app@sha256:new"})

@@ -7,11 +7,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
@@ -65,9 +67,22 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("docker GET %s: %s: %s", path, resp.Status, strings.TrimSpace(string(b)))
+		return &statusError{resp.StatusCode, fmt.Sprintf("docker GET %s: %s: %s", path, resp.Status, strings.TrimSpace(string(b)))}
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+type statusError struct {
+	code int
+	msg  string
+}
+
+func (e *statusError) Error() string { return e.msg }
+
+// Gone reports whether a container was removed or stopped before it could be read.
+func Gone(err error) bool {
+	var se *statusError
+	return errors.As(err, &se) && (se.code == http.StatusNotFound || se.code == http.StatusConflict)
 }
 
 func (c *Client) Info(ctx context.Context) (Info, error) {
@@ -125,10 +140,15 @@ func (c *Client) Stats(ctx context.Context, id string) (Stats, error) {
 	return v, c.get(ctx, "/containers/"+url.PathEscape(id)+"/stats?stream=false", &v)
 }
 
-// Events streams container events until ctx is cancelled. It returns when the
-// stream ends; callers should reconnect.
-func (c *Client) Events(ctx context.Context, fn func(Event)) error {
+// Events streams container events until ctx is cancelled, starting with those
+// Docker remembers from since ("seconds.nanoseconds", "" for only new ones).
+// opened runs once the stream is open. It returns when the stream ends; callers
+// should reconnect.
+func (c *Client) Events(ctx context.Context, since string, opened func(), fn func(Event)) error {
 	q := url.QueryEscape(`{"type":["container"]}`)
+	if since != "" {
+		q += "&since=" + since
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/events?filters="+q, nil)
 	if err != nil {
 		return err
@@ -141,6 +161,7 @@ func (c *Client) Events(ctx context.Context, fn func(Event)) error {
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("docker events: %s", resp.Status)
 	}
+	opened()
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -171,6 +192,10 @@ type Info struct {
 	ContainersRunning  int
 	Images             int
 	Warnings           []string
+	RegistryConfig     struct {
+		InsecureRegistryCIDRs []string
+		IndexConfigs          map[string]struct{ Secure bool }
+	}
 }
 
 type Version struct {
@@ -256,10 +281,59 @@ type ContainerJSON struct {
 	}
 	NetworkSettings struct {
 		Networks map[string]struct{ IPAddress string }
+		Ports    map[string][]struct { // what is really open while the container runs
+			HostIP   string `json:"HostIp"`
+			HostPort string
+		}
 	}
 }
 
 func (c ContainerJSON) DisplayName() string { return strings.TrimPrefix(c.Name, "/") }
+
+// PublishedPort is one container port reachable through the host.
+type PublishedPort struct {
+	Port     string // "80/tcp"
+	HostIP   string
+	HostPort string // "" when Docker picks one and the container is stopped
+	Random   bool   // Docker picks the host port, so it changes between starts
+}
+
+// PublishedPorts lists fixed ports, plus the ones Docker picked itself
+// (`docker run -P`, or `ports:` without a host port).
+func (c ContainerJSON) PublishedPorts() []PublishedPort {
+	var out []PublishedPort
+	fixed := map[string]bool{}
+	for port, bs := range c.HostConfig.PortBindings {
+		for _, b := range bs {
+			if (b.HostPort == "" || strings.Contains(b.HostPort, "-")) && len(c.NetworkSettings.Ports[port]) > 0 {
+				continue // listed below with its real host port
+			}
+			fixed[port+" "+b.HostPort] = true
+			out = append(out, PublishedPort{port, orAll(b.HostIP), b.HostPort, b.HostPort == ""})
+		}
+	}
+	for port, bs := range c.NetworkSettings.Ports {
+		all := map[string]bool{}
+		for _, b := range bs {
+			all[b.HostPort] = all[b.HostPort] || b.HostIP == "0.0.0.0"
+		}
+		for _, b := range bs {
+			if fixed[port+" "+b.HostPort] || b.HostIP == "::" && all[b.HostPort] { // the IPv6 twin of 0.0.0.0
+				continue
+			}
+			out = append(out, PublishedPort{port, orAll(b.HostIP), b.HostPort, true})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Port+out[i].HostPort < out[j].Port+out[j].HostPort })
+	return out
+}
+
+func orAll(ip string) string {
+	if ip == "" {
+		return "0.0.0.0"
+	}
+	return ip
+}
 
 type ImageSummary struct {
 	ID          string `json:"Id"`
@@ -393,5 +467,6 @@ type Event struct {
 		ID         string
 		Attributes map[string]string
 	}
-	Time int64 `json:"time"`
+	Time     int64 `json:"time"`
+	TimeNano int64 `json:"timeNano"`
 }

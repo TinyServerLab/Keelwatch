@@ -25,7 +25,7 @@ const MaxReport = 32 << 20
 
 const (
 	maxHistory = 240
-	maxAlerts  = 300
+	maxAlerts  = 300 // more only if they are all open; the store keeps 1000
 )
 
 // Report is what an agent POSTs to /api/agent/report after each scan.
@@ -73,26 +73,22 @@ func ParseAgents(s string) (map[string]string, error) {
 	return out, nil
 }
 
-// Rescore re-applies suppressions, drops findings for acknowledged alerts
+// Rescore re-applies suppressions, rebuilds the findings for runtime alerts
 // and recomputes scores and debt. It replaces the stored snapshot rather than
 // editing it: API handlers still encode the old one after the lock is released.
 func Rescore(st *store.State) {
 	if st.Snapshot == nil {
 		return
 	}
-	acked := map[string]bool{}
-	for _, a := range st.Alerts {
-		if a.Acked {
-			acked[model.MakeID("alert", a.ID, "")] = true
-		}
-	}
 	fs := make([]model.Finding, 0, len(st.Snapshot.Findings))
 	for _, f := range st.Snapshot.Findings {
-		if f.Rule == "runtime-alert" && acked[f.ID] {
-			continue
+		if f.Rule != "runtime-alert" {
+			fs = append(fs, f)
 		}
-		_, f.Suppressed = st.Suppressed[f.ID]
-		fs = append(fs, f)
+	}
+	fs = append(fs, scan.AlertFindings(st.Alerts, st.Snapshot)...)
+	for i := range fs {
+		_, fs[i].Suppressed = st.Suppressed[fs[i].ID]
 	}
 	snap := *st.Snapshot
 	snap.Findings = fs
@@ -128,9 +124,14 @@ func (c *Client) Push(ctx context.Context, st *store.Store) error {
 			rep.History = rep.History[len(rep.History)-maxHistory:]
 		}
 		alerts := append([]model.Alert(nil), s.Alerts...)
-		sort.Slice(alerts, func(i, j int) bool { return alerts[i].Time.After(alerts[j].Time) })
-		if len(alerts) > maxAlerts {
-			alerts = alerts[:maxAlerts]
+		sort.Slice(alerts, func(i, j int) bool { // open ones first: the hub can only clear what it gets
+			if alerts[i].Acked != alerts[j].Acked {
+				return alerts[j].Acked
+			}
+			return alerts[i].Time.After(alerts[j].Time)
+		})
+		for len(alerts) > maxAlerts && alerts[len(alerts)-1].Acked {
+			alerts = alerts[:len(alerts)-1]
 		}
 		rep.Alerts = alerts
 		body, err = json.Marshal(rep) // inside View: the snapshot must not escape the lock

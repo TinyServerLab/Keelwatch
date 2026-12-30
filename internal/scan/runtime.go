@@ -182,7 +182,7 @@ func FalcoAlert(e FalcoEvent) model.Alert {
 	}
 	return model.Alert{
 		ID: model.MakeID("falco", cname, e.Rule+e.Time.String()), Time: e.Time.UTC(), Severity: sev,
-		Source: "falco", Container: cname, Title: e.Rule, Detail: truncate(e.Output, 500),
+		Source: "falco", Container: cname, Title: e.Rule, Detail: truncate(redactCmd(e.Output), 500),
 	}
 }
 

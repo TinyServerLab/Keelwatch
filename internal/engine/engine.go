@@ -49,6 +49,8 @@ type Engine struct {
 	queued sync.Map // image id -> bool
 	sendMu sync.Mutex
 
+	retryEvery time.Duration
+	retry      *time.Timer
 	hmu        sync.RWMutex
 	healthCmds map[string]string
 	lastAlert  map[string]time.Time
@@ -70,7 +72,7 @@ func New(cfg Config, dc *docker.Client, reg registry.Checker, cve scan.CVEScanne
 		cfg.NotifyMinSev = model.SevHigh
 	}
 	return &Engine{cfg: cfg, dc: dc, reg: reg, cve: cve, st: st, notif: n, log: log, now: func() time.Time { return time.Now().UTC() },
-		trig: make(chan struct{}, 1), cveQ: make(chan cveJob, 256), healthCmds: map[string]string{}, lastAlert: map[string]time.Time{}}
+		trig: make(chan struct{}, 1), cveQ: make(chan cveJob, 256), healthCmds: map[string]string{}, lastAlert: map[string]time.Time{}, retryEvery: time.Minute}
 }
 
 // SetAfterCommit installs the post-scan hook (agent mode). Call before Run.
@@ -119,6 +121,7 @@ func (e *Engine) Run(ctx context.Context) {
 	}
 }
 
+// ScanNow scans unless a scan is already running.
 func (e *Engine) ScanNow(ctx context.Context) {
 	e.mu.Lock()
 	if e.busy {
@@ -132,12 +135,58 @@ func (e *Engine) ScanNow(ctx context.Context) {
 	snap, err := e.scan(ctx)
 	if err != nil {
 		e.log.Error("scan failed", "err", err)
+		if ctx.Err() == nil { // not just shutting down
+			e.recordFailure(ctx, err)
+			e.mu.Lock()
+			if e.retry != nil {
+				e.retry.Stop() // one pending retry, however many scans fail
+			}
+			e.retry = time.AfterFunc(e.retryEvery, e.Trigger)
+			e.mu.Unlock()
+		}
 		return
 	}
 	snap.DurationMs = time.Since(start).Milliseconds()
 	toNotify := e.commit(ctx, snap)
 	go e.sendFindings(ctx, snap, toNotify)
 	e.log.Info("scan complete", "score", snap.Score, "findings", len(snap.Findings), "containers", len(snap.Containers), "ms", snap.DurationMs)
+}
+
+// announceFailureAfter leaves time for a Docker restart before anyone is alerted.
+const announceFailureAfter = 5 * time.Minute
+
+// recordFailure keeps the failure for the dashboard and announces it once if it
+// lasts, whatever the minimum severity: until it is fixed nothing else is reported.
+func (e *Engine) recordFailure(ctx context.Context, scanErr error) {
+	now := e.now()
+	var f store.ScanFailure
+	host := ""
+	_ = e.st.Update(func(s *store.State) {
+		if s.ScanFailure == nil {
+			s.ScanFailure = &store.ScanFailure{Since: now}
+		}
+		s.ScanFailure.Error = scanErr.Error()
+		f = *s.ScanFailure
+		if s.Snapshot != nil {
+			host = s.Snapshot.Host.Name
+		}
+	})
+	if f.Notified || now.Sub(f.Since) < announceFailureAfter || e.notif == nil || !e.notif.Enabled() {
+		return
+	}
+	err := e.notif.Send(ctx, notify.Message{Title: "Keelwatch [" + orHost(host) + "]: scans are failing",
+		Body: "This host is not being checked since " + f.Since.Format(time.RFC3339) + ".\n" + f.Error, Severity: string(model.SevCritical), URL: e.cfg.BaseURL})
+	if err != nil {
+		e.log.Warn("notify failed", "err", err)
+		if !errors.Is(err, notify.ErrPartial) {
+			return
+		}
+	}
+	_ = e.st.Update(func(s *store.State) {
+		if s.ScanFailure != nil {
+			s.ScanFailure.Notified = true
+		}
+	})
 }
 
 // ScanOnce runs a single synchronous scan (used by the CLI `scan` command).
@@ -223,10 +272,18 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 		imgCache[id] = &im
 		return &im
 	}
+	warn := func(what string, err error) { // for the parallel steps
+		imu.Lock()
+		snap.Errors = append(snap.Errors, what+": "+err.Error())
+		imu.Unlock()
+	}
 	ins := make([]inspected, len(list))
 	parallel(len(list), 4, func(i int) {
 		c, err := e.dc.InspectContainer(ctx, list[i].ID)
 		if err != nil {
+			if !docker.Gone(err) {
+				warn("inspect container "+list[i].ID, err)
+			}
 			return
 		}
 		ins[i] = inspected{c: c, img: getImg(c.Image)}
@@ -287,6 +344,8 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 			}
 			f, seen := scan.ProcessRules(c, top.Commands(), base, learning)
 			rts[i].f, rts[i].seen = append(rts[i].f, f...), seen
+		} else if !docker.Gone(err) {
+			warn("processes of "+name, err)
 		}
 		if s, err := e.dc.Stats(ctx, c.ID); err == nil {
 			rts[i].cpu, rts[i].mem = s.CPUPercent(), s.MemPercent()
@@ -353,6 +412,9 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 		findings = append(findings, scan.UpdateRules(r.ref, r.id, updates[r.ref], created, now)...)
 		if s := scans[r.id]; s != nil {
 			findings = append(findings, scan.ImageScanRules(s)...)
+			if msg := s.Error + s.LastError; msg != "" { // only one of them is set
+				snap.Errors = append(snap.Errors, "CVE scan failed for "+r.ref+": "+msg)
+			}
 		}
 		if e.CVEEnabled() {
 			if s := scans[r.id]; s == nil || due(now, s.ScannedAt, s.FailedAt, s.Error != "", e.cfg.CVETTL) {
@@ -360,34 +422,6 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 			}
 		}
 	}
-
-	// Unacknowledged runtime alerts from the last 24h count against posture.
-	e.st.View(func(s *store.State) {
-		for _, a := range s.Alerts {
-			if a.Acked || now.Sub(a.Time) > 24*time.Hour || a.Severity.Rank() < model.SevMedium.Rank() {
-				continue
-			}
-			tt, target := model.TargetContainer, a.Container
-			cid := ""
-			for _, x := range all {
-				if x.c.DisplayName() == a.Container {
-					cid = x.c.ID
-				}
-			}
-			if cid == "" {
-				tt, target = model.TargetHost, "host:"+orHost(info.Name)
-				if a.Container != "" {
-					target = a.Container
-				}
-			}
-			findings = append(findings, model.Finding{
-				ID: model.MakeID("alert", a.ID, ""), Rule: "runtime-alert", Category: model.CatRuntime, Severity: a.Severity,
-				Title: "Unreviewed alert: " + a.Title, Detail: a.Detail + " (" + a.Source + ", " + a.Time.Format(time.RFC3339) + ")",
-				Remediation: "Review it on the Runtime page and acknowledge it once explained.",
-				TargetType:  tt, Target: target, TargetID: cid,
-			})
-		}
-	})
 
 	// Views.
 	for i, x := range all {
@@ -397,18 +431,20 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 		if c.State.Health != nil {
 			v.Health = c.State.Health.Status
 		}
-		for port, bs := range c.HostConfig.PortBindings {
-			for _, b := range bs {
-				ip := b.HostIP
-				if ip == "" {
-					ip = "0.0.0.0"
+		net := c // `network_mode: service:x` means x's networks and ports
+		if owner, ok := strings.CutPrefix(c.HostConfig.NetworkMode, "container:"); ok {
+			for _, o := range all {
+				if o.c.ID == owner || o.c.DisplayName() == owner {
+					net, v.NetworkOf = o.c, o.c.DisplayName()
 				}
-				v.Ports = append(v.Ports, ip+":"+b.HostPort+"→"+port)
 			}
 		}
+		for _, p := range net.PublishedPorts() {
+			v.Ports = append(v.Ports, p.HostIP+":"+p.HostPort+"→"+p.Port)
+		}
 		sort.Strings(v.Ports)
-		v.NetworkMode = c.HostConfig.NetworkMode
-		for n := range c.NetworkSettings.Networks {
+		v.NetworkMode = net.HostConfig.NetworkMode
+		for n := range net.NetworkSettings.Networks {
 			v.Networks = append(v.Networks, n)
 		}
 		sort.Strings(v.Networks)
@@ -465,6 +501,7 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 		Kernel: info.KernelVersion, Arch: info.Architecture, CPUs: info.NCPU, MemTotal: info.MemTotal, Containers: info.Containers,
 		Running: info.ContainersRunning, Images: info.Images, StorageDriver: info.Driver, SecurityOpts: info.SecurityOptions,
 		Reclaimable: reclaim, ImagesSize: total}
+	e.st.View(func(s *store.State) { findings = append(findings, scan.AlertFindings(s.Alerts, snap)...) })
 
 	// Persist caches and baselines.
 	err = e.st.Update(func(s *store.State) {
@@ -486,7 +523,10 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 					bl.Processes[p] = true
 				}
 			}
-			bl.Scans++
+			if !within(now, bl.LastScan, min(e.cfg.ScanInterval, 30*time.Minute)) {
+				bl.Scans++
+				bl.LastScan = now
+			}
 		}
 	})
 	if err != nil {
@@ -504,12 +544,13 @@ func (e *Engine) commit(ctx context.Context, snap *model.Snapshot) []model.Findi
 		for i := range snap.Findings {
 			f := &snap.Findings[i]
 			live[f.ID] = true
-			if t, ok := s.FirstSeen[f.ID]; ok {
-				f.FirstSeen = t
-			} else {
+			if f.FirstSeen.IsZero() { // alerts bring their own
 				f.FirstSeen = snap.ScannedAt
-				s.FirstSeen[f.ID] = snap.ScannedAt
+				if t, ok := s.FirstSeen[f.ID]; ok {
+					f.FirstSeen = t
+				}
 			}
+			s.FirstSeen[f.ID] = f.FirstSeen
 			f.LastSeen = snap.ScannedAt
 			if _, ok := s.Suppressed[f.ID]; ok {
 				f.Suppressed = true
@@ -533,9 +574,16 @@ func (e *Engine) commit(ctx context.Context, snap *model.Snapshot) []model.Findi
 				counts[f.Severity]++
 			}
 		}
-		s.History = append(s.History, model.HistoryPoint{Time: snap.ScannedAt, Score: snap.Score, Counts: counts,
-			Overdue: snap.Debt.Overdue, DebtDays: snap.Debt.DebtDays})
+		point := model.HistoryPoint{Time: snap.ScannedAt, Score: snap.Score, Counts: counts,
+			Overdue: snap.Debt.Overdue, DebtDays: snap.Debt.DebtDays}
+		if n := len(s.History); n > 0 && within(snap.ScannedAt, s.History[n-1].Time, e.cfg.ScanInterval) {
+			point.Time = s.History[n-1].Time // an extra scan updates the current point
+			s.History[n-1] = point
+		} else {
+			s.History = append(s.History, point)
+		}
 		s.Snapshot = snap
+		s.ScanFailure = nil
 	})
 	if e.cfg.AfterCommit != nil {
 		go e.cfg.AfterCommit(ctx)
@@ -612,8 +660,32 @@ func (e *Engine) AddAlert(ctx context.Context, a model.Alert) {
 
 func (e *Engine) watchEvents(ctx context.Context) {
 	backoff := time.Second
+	var start time.Time
+	var last int64     // time of the newest event seen, in ns
+	var lost time.Time // when the previous stream ended
 	for ctx.Err() == nil {
-		err := e.dc.Events(ctx, func(ev docker.Event) {
+		since, seen := "", last
+		if last > 0 {
+			since = fmt.Sprintf("%d.%09d", last/1e9, last%1e9)
+		} else if !lost.IsZero() {
+			since = fmt.Sprint(lost.Unix())
+		}
+		connected := false
+		opened := func() {
+			connected, start = true, time.Now()
+			if gap := time.Since(lost); !lost.IsZero() && gap >= time.Minute {
+				// Docker only remembers recent events, and none from before its own restart.
+				e.AddAlert(ctx, model.Alert{ID: model.MakeID("events-gap", lost.String(), ""), Time: e.now(), Severity: model.SevInfo, Source: "keelwatch",
+					Title: fmt.Sprintf("Docker events were not watched for %d min", int(gap.Minutes())), Detail: "Keelwatch lost its connection to Docker. Commands run in containers during that time may be missing here."})
+				e.Trigger()
+			}
+			lost = time.Time{}
+		}
+		err := e.dc.Events(ctx, since, opened, func(ev docker.Event) {
+			if ev.TimeNano != 0 && ev.TimeNano <= seen {
+				return // already handled before the reconnect
+			}
+			last = max(last, ev.TimeNano)
 			backoff = time.Second
 			e.hmu.RLock()
 			hc := e.healthCmds
@@ -633,6 +705,12 @@ func (e *Engine) watchEvents(ctx context.Context) {
 		if err != nil {
 			e.log.Warn("event stream ended", "err", err)
 		}
+		if connected {
+			lost = time.Now()
+			if lost.Sub(start) > time.Minute { // a proxy closing a quiet stream is not a failure
+				backoff = time.Second
+			}
+		}
 		select {
 		case <-time.After(backoff):
 		case <-ctx.Done():
@@ -642,6 +720,13 @@ func (e *Engine) watchEvents(ctx context.Context) {
 			backoff *= 2
 		}
 	}
+}
+
+// within reports whether now is in the same scan interval as last. Docker events
+// can start many scans per interval; the ticker may be slightly early.
+func within(now, last time.Time, interval time.Duration) bool {
+	d := now.Sub(last)
+	return d >= 0 && d < interval*9/10
 }
 
 // retryAfter is how soon a failed registry check or CVE scan is tried again.

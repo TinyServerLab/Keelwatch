@@ -66,6 +66,7 @@ main { min-width: 0; padding: 22px 28px 60px; }
 
 /* cards */
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; min-width: 0; }
+.card.notice { border-color: var(--crit); margin-bottom: 16px; overflow-wrap: anywhere; }
 .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 12px; font-weight: 700; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .grid-hero { display: grid; grid-template-columns: minmax(260px, 340px) 1fr; gap: 16px; }

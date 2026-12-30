@@ -1,7 +1,11 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -72,4 +76,49 @@ func TestRescoreLeavesOldSnapshotAlone(t *testing.T) {
 	if st.Snapshot.Score != 100 {
 		t.Errorf("suppression not applied: score %d", st.Snapshot.Score)
 	}
+}
+
+// The hub must be able to clear every open alert of an agent, however many there are.
+func TestManyAlertsCanBeCleared(t *testing.T) {
+	hubSt := &store.State{Suppressed: map[string]string{}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var rep Report
+		_ = json.NewDecoder(r.Body).Decode(&rep)
+		_ = json.NewEncoder(w).Encode(Receive(hubSt, rep, time.Now()))
+	}))
+	defer srv.Close()
+	agent, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	_ = agent.Update(func(s *store.State) {
+		s.Alerts = []model.Alert{{ID: "miner", Title: "miner", Severity: model.SevCritical, Time: now.Add(-90 * 24 * time.Hour)}}
+		for i := range 400 {
+			s.Alerts = append(s.Alerts, model.Alert{ID: fmt.Sprint(i), Title: "shell", Severity: model.SevHigh, Time: now.Add(time.Duration(i) * time.Second)})
+		}
+		s.Snapshot = &model.Snapshot{ScannedAt: now}
+		Rescore(s)
+	})
+	c := &Client{URL: srv.URL}
+	push := func() {
+		t.Helper()
+		if err := c.Push(context.Background(), agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push()
+	if n := len(hubSt.Snapshot.Findings); n != 2 {
+		t.Fatalf("%d alert findings on the hub, want 2", n)
+	}
+	for i := range hubSt.Alerts { // Acknowledge all
+		hubSt.Alerts[i].Acked = true
+	}
+	Rescore(hubSt)
+	push()
+	agent.View(func(s *store.State) {
+		if len(hubSt.Snapshot.Findings) != 0 || len(s.Snapshot.Findings) != 0 || hubSt.Snapshot.Score != 100 {
+			t.Errorf("left after acknowledging all: %d on the hub, %d on the agent, score %d", len(hubSt.Snapshot.Findings), len(s.Snapshot.Findings), hubSt.Snapshot.Score)
+		}
+	})
 }

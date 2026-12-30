@@ -74,8 +74,13 @@
     btn.innerHTML = S.scanning ? '<span class="spin"></span>Scanning' : "Scan now";
     const stale = (H.find((h) => h.id === ui.host) || {}).stale;
     $("#scan-meta").textContent = snap
-      ? `${ui.host ? `agent ${ui.host} → ` : ""}${snap.host.name || "docker"}${stale ? " · ⚠ agent has not reported recently" : ""} · Docker ${snap.host.engineVersion} · scanned ${ago(snap.scannedAt)} in ${snap.durationMs < 1000 ? snap.durationMs + " ms" : (snap.durationMs / 1000).toFixed(1) + " s"}`
+      ? `${ui.host ? `agent ${ui.host} → ` : ""}${snap.host.name || "docker"}${stale && ui.host ? " · ⚠ agent has not reported recently" : ""} · Docker ${snap.host.engineVersion} · scanned ${ago(snap.scannedAt)} in ${snap.durationMs < 1000 ? snap.durationMs + " ms" : (snap.durationMs / 1000).toFixed(1) + " s"}`
       : (S.scanning ? "First scan running…" : ui.host ? `Waiting for the first report from agent ${ui.host}…` : "Waiting for first scan…");
+    const f = S.scanFailure, box = $("#scan-failure");
+    box.hidden = !f;
+    const msg = f ? `<b class="c-critical">Keelwatch cannot scan this host.</b> ${snap ? "What you see below is from the last good scan and may be out of date. Check that Keelwatch can reach the Docker API." : ""}
+      <div class="muted small">Failing since ${esc(new Date(f.since).toLocaleString())} · ${esc(f.error)}</div>` : "";
+    if (box.dataset.msg !== msg) { box.dataset.msg = msg; box.innerHTML = msg; } // unchanged text is not read out again
     render();
   }
   function setHost(id) {
@@ -119,7 +124,7 @@
     return `<div class="dial"><svg viewBox="0 0 120 120" aria-hidden="true"><circle class="track" cx="60" cy="60" r="${r}" stroke-dasharray="${arc} ${c}"/><circle class="val" cx="60" cy="60" r="${r}" stroke="${scoreColor(score)}" stroke-dasharray="${v} ${c}"/></svg><div class="num"><div><b>${score}</b><span>of 100</span></div></div></div>`;
   }
   function trend(hist, key = "score", unit = "points", label = "Score trend") {
-    if (!hist || hist.length < 2) return `<div class="empty small">The trend appears after a few scans.</div>`;
+    if (!hist || hist.length < 2) return `<div class="empty small">The trend appears after a few scan intervals.</div>`;
     const pts = hist.slice(-60), W = 300, H = 100;
     const max = key === "score" ? 100 : Math.max(1, ...pts.map((p) => p[key] || 0));
     const xs = (i) => (i / (pts.length - 1)) * W, ys = (s) => H - ((s || 0) / max) * H;
@@ -128,7 +133,7 @@
     return `<div class="trend"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${label}">
       ${[25, 50, 75].map((g) => `<line class="grid" x1="0" x2="${W}" y1="${ys(g)}" y2="${ys(g)}"/>`).join("")}
       <path class="area" d="${d}L${W},${H}L0,${H}Z"/><path class="line" d="${d}"/></svg>
-      <div class="muted small">${pts.length} scans since ${new Date(first.time).toLocaleString()} · ${delta === 0 ? "no change" : (delta > 0 ? "▲ " : "▼ ") + Math.abs(delta) + " " + unit}</div></div>`;
+      <div class="muted small">${pts.length} readings since ${new Date(first.time).toLocaleString()} · ${delta === 0 ? "no change" : (delta > 0 ? "▲ " : "▼ ") + Math.abs(delta) + " " + unit}</div></div>`;
   }
   function sevCounts(fs) { const c = {}; fs.forEach((f) => { if (!f.suppressed) c[f.severity] = (c[f.severity] || 0) + 1; }); return c; }
 
@@ -193,7 +198,7 @@
       <thead><tr><th>Score</th><th>Host</th><th>Issues <span class="muted">C·H·M·L</span></th><th>Overdue</th><th class="hide-sm">Last scan</th><th><span class="muted small">Remove</span></th></tr></thead>
       <tbody>${H.map((h) => `<tr class="clickable" data-host="${esc(h.id)}"${h.id === ui.host ? ' aria-current="true" style="background:color-mix(in srgb, var(--accent) 10%, transparent)"' : ""}>
         <td>${h.reported ? `<span class="score-badge" style="background:color-mix(in srgb, ${scoreColor(h.score)} 18%, transparent);color:${scoreColor(h.score)}">${h.score}</span>` : '<span class="muted">—</span>'}</td>
-        <td><b>${esc(h.name)}</b>${h.remote ? ' <span class="pill info">agent</span>' : ""}${h.stale ? ' <span class="pill high" title="No report for more than two scan intervals">stale</span>' : ""}</td>
+        <td><b>${esc(h.name)}</b>${h.remote ? ' <span class="pill info">agent</span>' : ""}${h.stale ? ` <span class="pill high" title="${h.remote ? "No report for more than two scan intervals" : "Scans are failing"}">stale</span>` : ""}</td>
         <td>${counts(h.counts)}</td>
         <td class="${h.debt && h.debt.overdue ? "c-critical" : "muted"}">${h.debt ? h.debt.overdue : 0}</td>
         <td class="hide-sm small">${h.reported ? ago(h.scannedAt) : "waiting"}</td>
@@ -312,7 +317,7 @@
   const internalNet = (m, n) => !!(m.info.get(n) || {}).internal;
   function netInsights(m) {
     const out = [];
-    const pub = m.cs.filter((c) => c.x.pub.length);
+    const pub = m.cs.filter((c) => c.x.pub.length && !c.networkOf); // one line per real exposure
     if (pub.length) out.push(["high", `${pub.length} container${pub.length > 1 ? "s are" : " is"} reachable from the network: ${pub.map((c) => `${c.name} (${c.x.pub.map((p) => p.split("→")[0]).join(", ")})`).join(", ")}. Docker-published ports bypass UFW; bind to 127.0.0.1 and go through a reverse proxy.`]);
     pub.filter((c) => c.nets.some((n) => internalNet(m, n))).forEach((c) => {
       const nets = c.nets.filter((n) => internalNet(m, n));
@@ -349,7 +354,7 @@
       return `<g class="nm-node${dim ? " nm-dim" : ""}${on ? " on" : ""}" data-sel="${esc(id)}" tabindex="0" role="button" aria-pressed="${on}" aria-label="${esc(label + ": " + sub)}" transform="translate(${p.x},${(p.y - 20).toFixed(1)})">
         <rect width="${p.w}" height="40" rx="8" style="stroke:${color}"/><text x="12" y="17" class="nm-t">${esc(trunc(label, 32))}</text><text x="12" y="32" class="nm-s">${esc(trunc(sub, 40))}</text></g>`;
     };
-    const cSub = (c) => [c.x.pub.length ? "public " + c.x.pub.map((p) => p.split("→")[0]).join(" ") : "", c.x.loc.length ? "local " + c.x.loc.map((p) => p.split("→")[0]).join(" ") : "", c.state !== "running" ? c.state : ""].filter(Boolean).join(" · ") || c.image;
+    const cSub = (c) => [c.x.pub.length ? "public " + c.x.pub.map((p) => p.split("→")[0]).join(" ") : "", c.x.loc.length ? "local " + c.x.loc.map((p) => p.split("→")[0]).join(" ") : "", c.state !== "running" ? c.state : "", c.networkOf ? "via " + c.networkOf : ""].filter(Boolean).join(" · ") || c.image;
     const nSub = (n) => `${n === "bridge" ? "default bridge" : internalNet(m, n) ? "internal" : (m.info.get(n) || {}).driver || "network"} · ${m.members.get(n).length} container${m.members.get(n).length > 1 ? "s" : ""}`;
     const ins = netInsights(m);
     view.innerHTML = `
@@ -379,6 +384,7 @@
       const c = m.cs.find((x) => "c:" + x.name === sel);
       const from = [...c.x.pub.map((p) => `<b class="c-high">network / internet</b> on <span class="mono">${esc(p)}</span>`), ...c.x.loc.map((p) => `this host only on <span class="mono">${esc(p)}</span>`)];
       if (c.networkMode === "host") from.push('<b class="c-high">host network stack</b>: all its ports are host ports');
+      if (c.networkOf) from.push(`through <b>${esc(c.networkOf)}</b>, whose network and ports it shares`);
       if (c.dockerSocket) from.push(`<b class="c-critical">Docker daemon</b> via docker.sock${isProxy(c) ? " (socket proxy)" : ": root-equivalent access to the host"}`);
       const peers = c.nets.map((n) => `<span class="mono">${esc(n)}</span>${internalNet(m, n) ? ' <span class="pill ok">internal</span>' : ""}: ${esc(m.members.get(n).filter((p) => p !== c.name).join(", ") || "no other containers")}`);
       return `<h2>${esc(c.name)}</h2><p class="muted small">${esc(c.image)} · ${esc(c.state)} · score ${c.score}</p>
@@ -404,6 +410,7 @@
     if (u.error) return `<span class="muted small" title="${esc(u.error)}">unknown</span>`;
     const parts = [];
     if (u.bump) parts.push(`<span class="pill ${u.bump === "patch" ? "medium" : "low"}">${esc(u.bump)} → ${esc(u.newestTag)}</span>`);
+    if (u.lineBump) parts.unshift(`<span class="pill ${u.lineBump === "patch" ? "medium" : "low"}">${esc(u.lineBump)} → ${esc(u.lineTag)}</span>`);
     if (u.digestNew) parts.push('<span class="pill medium">new build</span>');
     return (parts.join(" ") || '<span class="pill ok">current</span>') + recheckFailed(u);
   }
@@ -451,7 +458,7 @@
     view.innerHTML = `
       ${rtFindings.length ? `<div class="card"><h2>Live process findings</h2>${rtFindings.map(findingHTML).join("")}</div>` : ""}
       <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h2 style="margin:0">Alerts (${open} open)</h2>${open ? '<button class="btn small" id="ackall">Acknowledge all</button>' : ""}</div>
-      <div class="list" style="margin-top:8px">${alerts.length ? alerts.slice(0, 300).map((a) => `
+      <div class="list" style="margin-top:8px">${alerts.length ? alerts.filter((a, i) => !a.acked || i < 300).map((a) => `
         <div class="row" style="${a.acked ? "opacity:.55" : ""}">${pill(a.severity, a.severity === "critical" && !a.acked)}
           <div class="t"><b>${esc(a.title)}</b><span>${esc(a.detail)}</span><span> · ${esc(a.source)} · ${new Date(a.time).toLocaleString()}</span></div>
           ${a.acked ? '<span class="muted small">acked</span>' : `<button class="btn small" data-ack="${esc(a.id)}">Ack</button>`}</div>`).join("")

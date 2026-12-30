@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -305,5 +306,94 @@ func TestDebt(t *testing.T) {
 	}
 	if !fs[0].Overdue || fs[1].Overdue || fs[3].Overdue || !fs[0].DueAt.Equal(now.Add(-3*day)) {
 		t.Errorf("per-finding flags wrong: %+v", fs[:4])
+	}
+}
+
+func TestPatchReportedNextToMajorUpdate(t *testing.T) {
+	st := &model.UpdateStatus{NewestTag: "2.0.0", Bump: "major", LineTag: "1.4.9", LineBump: "patch"}
+	got := map[string]model.Severity{}
+	ids := map[string]bool{}
+	for _, f := range UpdateRules("app:1.4.1", "id", st, time.Time{}, time.Now()) {
+		got[f.Title], ids[f.ID] = f.Severity, true
+	}
+	if got["Patch update available: 1.4.9"] != model.SevMedium || got["Major update available: 2.0.0"] != model.SevLow || len(ids) != 2 {
+		t.Errorf("got %v with %d ids", got, len(ids))
+	}
+}
+
+// kinds returns what scanText reports for one line, "" for nothing.
+func kinds(line string) string {
+	hits := scanText(line)
+	if len(hits) == 0 {
+		return ""
+	}
+	return hits[0].Hit.Kind
+}
+
+func TestComposeReferencesAreNotSecrets(t *testing.T) {
+	for _, line := range []string{
+		"secrets: [db_password, api_token]",
+		"DB_PASSWORD: $DB_PASSWORD",
+		`- "DB_PASSWORD=$DB_PASSWORD"`,
+		"DB_PASSWORD: ${DB_PASSWORD:?set it}",
+	} {
+		if k := kinds(line); k != "" {
+			t.Errorf("%s: reported as %s", line, k)
+		}
+	}
+	for _, line := range []string{"DB_PASSWORD: $ecret-with-more", "client_secret: [abcdefgh]"} {
+		if kinds(line) == "" {
+			t.Errorf("%s: not reported", line)
+		}
+	}
+}
+
+func TestWeakPasswordsAreReported(t *testing.T) {
+	for line, want := range map[string]string{
+		"DB_PASSWORD: ${DB_PASSWORD:-postgres}":             "weak default credential",
+		"DB_PASSWORD: ${DB_PASSWORD-hunter2hunter2}":        "plaintext secret",
+		"DB_PASSWORD: ${DB_PASSWORD:-}":                     "",
+		"DB_PASSWORD: ${DB_PASSWORD:-${OTHER}}":             "",
+		"DB_PASSWORD: pi4":                                  "very short password",
+		"MYSQL_ROOT_PASS=abc12":                             "very short password",
+		"MYSQL_ALLOW_EMPTY_PASSWORD: yes":                   "",
+		"MYSQL_RANDOM_ROOT_PASSWORD=1":                      "",
+		"BYPASS: 12":                                        "",
+		"DB_PASSWORD: ~":                                    "",
+		"DB_PASSWORD: {}":                                   "",
+		"REQUIRE_PASSWORD: y":                               "",
+		"RESET_PASSWORD: 24h":                               "",
+		"SSL_KEY: ${SSL_KEY:-/etc/ssl/key.pem}":             "",
+		"HOOK: http://host:80?m=a@b.com":                    "",
+		"ADMIN_URL: https://admin:hunter22@host/x":          "URL with password",
+		"ADMIN_URL: https://admin:${ADMIN_PASSWORD}@host/x": "",
+		"SITE_URL: https://host:8443/a@b":                   "",
+	} {
+		if k := kinds(line); k != want {
+			t.Errorf("%s: got %q, want %q", line, k, want)
+		}
+	}
+	// The hash of a very short value would give it away.
+	if r := Redact("pi4"); strings.Contains(r, "sha256") {
+		t.Errorf("short value redacted as %s", r)
+	}
+	if got := redactCmd("curl https://admin:hunter22@host/x"); got != "curl https://admin:[redacted]@host/x" {
+		t.Errorf("command redacted as %q", got)
+	}
+}
+
+// Programs print connection strings when they fail; that text must not be stored as it is.
+func TestErrorTextIsRedacted(t *testing.T) {
+	leak := strings.Repeat("x", 140) + " cannot connect to postgres://app:S3cretPw@db/app, token=S3cretPw"
+	var c docker.ContainerJSON
+	if err := json.Unmarshal([]byte(`{"Name":"/app","State":{"Status":"running","Running":true,"Health":{"Status":"unhealthy","Log":[{"Output":"`+leak+`"}]},"Error":"`+leak+`"}}`), &c); err != nil {
+		t.Fatal(err)
+	}
+	r := rulesOf(ContainerRules(c, nil))
+	falco := FalcoAlert(FalcoEvent{Rule: "Shell in container", Priority: "Warning", Output: leak})
+	for what, got := range map[string]string{"health output": r["unhealthy"].Evidence, "Docker error": r["runtime-error"].Evidence, "Falco output": falco.Detail} {
+		if !strings.Contains(got, "cannot connect") || strings.Contains(got, "S3c") {
+			t.Errorf("%s: %q", what, got)
+		}
 	}
 }

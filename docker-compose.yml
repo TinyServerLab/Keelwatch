@@ -22,7 +22,7 @@ services:
     restart: unless-stopped
     environment:
       POST: 0          # read-only API: Keelwatch can never start/stop/exec anything
-      CONTAINERS: 1    # list, inspect, top, stats
+      CONTAINERS: 1    # list, inspect, top, stats (also allows reading logs and files)
       IMAGES: 1        # list/inspect, and image export for Trivy CVE scans
       INFO: 1
       NETWORKS: 1
@@ -46,7 +46,7 @@ services:
 
   keelwatch:
     build: .
-    image: ghcr.io/tinyserverlab/keelwatch:0.1.9 # GHCR tags have no "v"; a wrong tag silently falls back to a local "dev" build
+    image: ghcr.io/tinyserverlab/keelwatch:0.1.10 # GHCR tags have no "v"; a wrong tag silently falls back to a local "dev" build
     container_name: keelwatch
     restart: unless-stopped
     depends_on: [socket-proxy]

@@ -154,7 +154,7 @@ func build(ctx context.Context, log *slog.Logger) (*setup, error) {
 			}
 			cve = &scan.TrivyScanner{Bin: trivyBin, DockerHost: th, CacheDir: env("KEELWATCH_TRIVY_CACHE", filepath.Join(dataDir, "trivy-cache"))}
 		} else {
-			log.Info("Trivy not found; CVE scanning disabled", "binary", trivyBin)
+			log.Warn("Trivy not found; CVE scanning disabled", "binary", trivyBin)
 			trivyBin = "off"
 		}
 	}
@@ -280,7 +280,7 @@ func healthcheck() int {
 func cliScan(args []string) int {
 	fs := flag.NewFlagSet("scan", flag.ExitOnError)
 	asJSON := fs.Bool("json", false, "print the full report as JSON")
-	failOn := fs.String("fail-on", "", "exit 3 if a finding at this severity or above exists (critical|high|medium)")
+	failOn := fs.String("fail-on", "", "exit 3 if a finding at this severity or above exists, 4 if the scan was incomplete (critical|high|medium)")
 	_ = fs.Parse(args)
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -312,13 +312,25 @@ func cliScan(args []string) int {
 			fmt.Printf("%-9s %-24s %s\n", strings.ToUpper(string(f.Severity)), truncate(f.Target, 24), f.Title)
 		}
 	}
-	if *failOn != "" {
-		min := model.Severity(strings.ToLower(*failOn)).Rank()
-		for _, f := range snap.Findings {
-			if !f.Suppressed && min > 0 && f.Severity.Rank() >= min {
-				return 3
-			}
+	for _, e := range snap.Errors {
+		fmt.Fprintln(os.Stderr, "warning:", e)
+	}
+	return exitCode(snap, *failOn)
+}
+
+// exitCode is 3 for a finding at failOn or above, 4 if there is none but part of the scan failed.
+func exitCode(snap *model.Snapshot, failOn string) int {
+	if failOn == "" {
+		return 0
+	}
+	min := model.Severity(strings.ToLower(failOn)).Rank()
+	for _, f := range snap.Findings {
+		if !f.Suppressed && min > 0 && f.Severity.Rank() >= min {
+			return 3
 		}
+	}
+	if len(snap.Errors) > 0 {
+		return 4
 	}
 	return 0
 }

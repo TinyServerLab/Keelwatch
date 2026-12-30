@@ -198,14 +198,17 @@ func ContainerRules(c docker.ContainerJSON, img *docker.ImageInspect) []model.Fi
 			}
 		}
 	}
-	for port, binds := range hc.PortBindings {
-		for _, bd := range binds {
-			if bd.HostIP == "" || bd.HostIP == "0.0.0.0" || bd.HostIP == "::" {
-				b.addD("exposed-port", port+bd.HostPort, model.CatConfig, model.SevMedium, "5.14",
-					"Port "+bd.HostPort+" published on all interfaces",
-					"Published ports bypass UFW/firewalld rules because Docker writes its own iptables rules. Anyone on the network (or internet, on a VPS) can reach "+port+".",
-					"Bind to localhost and use a reverse proxy or tunnel: `ports: [\"127.0.0.1:"+bd.HostPort+":"+strings.Split(port, "/")[0]+"\"]`.", "0.0.0.0:"+bd.HostPort+" → "+port)
+	for _, p := range c.PublishedPorts() {
+		if p.HostIP == "0.0.0.0" || p.HostIP == "::" {
+			disc, host, num := p.Port+p.HostPort, p.HostPort, strings.Split(p.Port, "/")[0]
+			title := "Port " + host + " published on all interfaces"
+			if p.Random { // the host port changes; keep the finding's ID
+				disc, host = p.Port, num
+				title = "Port " + num + " published on a random host port on all interfaces"
 			}
+			b.addD("exposed-port", disc, model.CatConfig, model.SevMedium, "5.14", title,
+				"Published ports bypass UFW/firewalld rules because Docker writes its own iptables rules. Anyone on the network (or internet, on a VPS) can reach "+p.Port+".",
+				"Bind to localhost and use a reverse proxy or tunnel: `ports: [\"127.0.0.1:"+host+":"+num+"\"]`.", "0.0.0.0:"+p.HostPort+" → "+p.Port)
 		}
 	}
 
@@ -229,7 +232,7 @@ func ContainerRules(c docker.ContainerJSON, img *docker.ImageInspect) []model.Fi
 		if h.Weak {
 			sev = model.SevCritical
 			title = "Default/weak credential in " + h.Key
-			detail = "The value is a well-known default that attackers try first."
+			detail = "The value is a well-known default or very short, so it is quickly guessed."
 			fix = "Set a strong random value (e.g. `openssl rand -base64 32`) and store it as a Docker secret."
 		}
 		b.addD("env-secret", h.Key, model.CatCredentials, sev, "", title, detail, fix, h.Key+"="+h.Redacted)
@@ -353,7 +356,7 @@ func ContainerRules(c docker.ContainerJSON, img *docker.ImageInspect) []model.Fi
 	if st.Health != nil && st.Health.Status == "unhealthy" {
 		ev := ""
 		if n := len(st.Health.Log); n > 0 {
-			ev = truncate(strings.TrimSpace(st.Health.Log[n-1].Output), 200)
+			ev = truncate(redactCmd(strings.TrimSpace(st.Health.Log[n-1].Output)), 200)
 		}
 		b.add("unhealthy", model.CatErrors, model.SevHigh, "", "Health check failing",
 			fmt.Sprintf("Health check has failed %d times in a row.", st.Health.FailingStreak),
@@ -361,7 +364,7 @@ func ContainerRules(c docker.ContainerJSON, img *docker.ImageInspect) []model.Fi
 	}
 	if st.Error != "" {
 		b.add("runtime-error", model.CatErrors, model.SevHigh, "", "Docker reported an error",
-			"The engine recorded an error for this container.", "Read the error and `journalctl -u docker`.", truncate(st.Error, 200))
+			"The engine recorded an error for this container.", "Read the error and `journalctl -u docker`.", truncate(redactCmd(st.Error), 200))
 	}
 	return b.out
 }

@@ -29,6 +29,7 @@ var secretPatterns = []secretPattern{
 	{"Private key", regexp.MustCompile(`-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY`)},
 	{"JSON Web Token", regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}`)},
 	{"Database URL with password", regexp.MustCompile(`\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?)://[^:\s/@]+:[^@\s]{3,}@`)},
+	{"URL with password", regexp.MustCompile(`\bhttps?://[^:\s/@?#]+:[^$@\s/?#][^@\s/?#]{2,}@`)},
 }
 
 var secretNameRe = regexp.MustCompile(`(?i)(pass(word|wd)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|auth[_-]?key|client[_-]?secret|encryption[_-]?key|jwt|(^|[_-])key$)`)
@@ -44,6 +45,9 @@ var weakValues = map[string]bool{
 
 // Redact shows enough to recognise a value without disclosing it.
 func Redact(v string) string {
+	if len(v) < 8 { // the hash of a short value is easy to reverse
+		return fmt.Sprintf("… (%d chars)", len(v))
+	}
 	h := sha256.Sum256([]byte(v))
 	shown := ""
 	if len(v) >= 12 {
@@ -80,7 +84,7 @@ var cmdSecretRes = func() []*regexp.Regexp {
 // redactCmd removes credentials from a command line before it is stored, shown or sent.
 func redactCmd(cmd string) string {
 	for _, p := range secretPatterns {
-		if p.Name != "Private key" && p.Name != "Database URL with password" { // handled below, keeping the context
+		if p.Name != "Private key" && !strings.HasSuffix(p.Name, "URL with password") { // handled below, keeping the context
 			cmd = p.Re.ReplaceAllString(cmd, "[redacted]")
 		}
 	}
@@ -90,11 +94,17 @@ func redactCmd(cmd string) string {
 	return cmd
 }
 
+// passwordName matches names that hold a password and nothing else, so even a very short value counts.
+var passwordName = regexp.MustCompile(`(?i)((password|passwd|pwd)|(^|[_-])pass)$`)
+
+// notPassword matches short settings: a YAML null or empty value, y/n, a duration.
+var notPassword = regexp.MustCompile(`(?i)^(~|\{\}|\[\]|y|n|\d+[smhdw])$`)
+
 type secretHit struct {
 	Key      string
 	Kind     string // pattern name, "plaintext secret" or "weak default"
 	Known    bool   // matched a well-known credential format
-	Weak     bool
+	Weak     bool   // a well-known default or very short
 	Redacted string
 }
 
@@ -115,13 +125,17 @@ func classifyKV(key, val string) *secretHit {
 	if strings.HasPrefix(val, "/run/secrets/") || strings.HasPrefix(val, "${") || strings.HasPrefix(val, "$(") {
 		return nil
 	}
-	if b := strings.ToLower(val); b == "true" || b == "false" || b == "none" || b == "null" {
+	if b := strings.ToLower(val); b == "true" || b == "false" || b == "none" || b == "null" ||
+		b == "yes" || b == "no" || b == "on" || b == "off" || b == "0" || b == "1" {
 		return nil
 	}
 	if weakValues[strings.ToLower(val)] {
 		return &secretHit{Key: key, Kind: "weak default credential", Weak: true, Redacted: Redact(val)}
 	}
 	if len(val) < 6 {
+		if passwordName.MatchString(key) && !notPassword.MatchString(val) {
+			return &secretHit{Key: key, Kind: "very short password", Weak: true, Redacted: Redact(val)}
+		}
 		return nil
 	}
 	return &secretHit{Key: key, Kind: "plaintext secret", Redacted: Redact(val)}
@@ -144,6 +158,14 @@ func scanEnv(env []string) []secretHit {
 
 var kvLineRe = regexp.MustCompile(`^\s*-?\s*["']?([A-Za-z_][A-Za-z0-9_.\-]*)["']?\s*[:=]\s*(.+?)\s*$`)
 
+// varRef is a whole value taken from a variable: compose fills in $VAR like ${VAR}.
+var varRef = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
+
+// varDefault is ${VAR:-default}; the default is hard-coded in the file.
+var varDefault = regexp.MustCompile(`^\$\{\w+:?-(.*)\}$`)
+
+var filePath = regexp.MustCompile(`^/[\w./-]+\.[a-z]{2,5}$`)
+
 // scanText checks a compose/.env file line by line.
 func scanText(content string) []struct {
 	Line int
@@ -160,7 +182,19 @@ func scanText(content string) []struct {
 		}
 		var hit *secretHit
 		if m := kvLineRe.FindStringSubmatch(t); m != nil {
-			hit = classifyKV(m[1], m[2])
+			val := strings.Trim(m[2], `"'`)
+			if d := varDefault.FindStringSubmatch(val); d != nil {
+				val = d[1]
+				if filePath.MatchString(val) {
+					continue
+				}
+			}
+			switch {
+			case m[1] == "secrets" && strings.HasPrefix(val, "["): // names of Docker secrets, the recommended setup
+			case varRef.MatchString(val):
+			default:
+				hit = classifyKV(m[1], val)
+			}
 		} else {
 			for _, p := range secretPatterns {
 				if p.Re.MatchString(t) {
