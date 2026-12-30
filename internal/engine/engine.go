@@ -361,11 +361,43 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 		}
 	}
 
-	// Unacknowledged runtime alerts from the last 24h count against posture.
+	// Runtime alerts count against posture until acknowledged. Repeats share one
+	// finding, named after the oldest so that its age keeps counting.
 	e.st.View(func(s *store.State) {
+		type group struct {
+			first, last model.Alert
+			sev         model.Severity
+			n           int
+		}
+		groups := map[string]*group{}
+		var order []*group
 		for _, a := range s.Alerts {
-			if a.Acked || now.Sub(a.Time) > 24*time.Hour || a.Severity.Rank() < model.SevMedium.Rank() {
+			if a.Acked || a.Severity.Rank() == 0 {
 				continue
+			}
+			key := a.Container + "|" + a.Title
+			g := groups[key]
+			if g == nil {
+				g = &group{first: a, last: a, sev: a.Severity}
+				groups[key] = g
+				order = append(order, g)
+			}
+			g.n++
+			if a.Time.Before(g.first.Time) {
+				g.first = a
+			}
+			if a.Time.After(g.last.Time) {
+				g.last = a
+			}
+			if a.Severity.Rank() > g.sev.Rank() {
+				g.sev = a.Severity
+			}
+		}
+		for _, g := range order {
+			a := g.last
+			times := ""
+			if g.n > 1 {
+				times = fmt.Sprintf("%d times, latest ", g.n)
 			}
 			tt, target := model.TargetContainer, a.Container
 			cid := ""
@@ -381,8 +413,8 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 				}
 			}
 			findings = append(findings, model.Finding{
-				ID: model.MakeID("alert", a.ID, ""), Rule: "runtime-alert", Category: model.CatRuntime, Severity: a.Severity,
-				Title: "Unreviewed alert: " + a.Title, Detail: a.Detail + " (" + a.Source + ", " + a.Time.Format(time.RFC3339) + ")",
+				ID: model.MakeID("alert", g.first.ID, ""), Rule: "runtime-alert", Category: model.CatRuntime, Severity: g.sev,
+				Title: "Unreviewed alert: " + a.Title, Detail: a.Detail + " (" + a.Source + ", " + times + a.Time.Format(time.RFC3339) + ")",
 				Remediation: "Review it on the Runtime page and acknowledge it once explained.",
 				TargetType:  tt, Target: target, TargetID: cid,
 			})
