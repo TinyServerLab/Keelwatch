@@ -51,6 +51,8 @@ Edit the `- ./:/compose:ro` line in `docker-compose.yml` to point at the folder 
 git pull && docker compose pull keelwatch && docker compose up -d
 ```
 
+If you edited `docker-compose.yml`, `git pull` may stop with "local changes would be overwritten". Then run `git stash`, `git pull` and `git stash pop`, and check that your edits are still there.
+
 **From 0.1.10 or older:** `docker-compose.yml` no longer joins the `shared-web` network. If your reverse proxy reaches Keelwatch through it, add this line to `.env` after `git pull` and before the other two commands, or the proxy (and agents that report through it) lose the connection:
 
 ```
