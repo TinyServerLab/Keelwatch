@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -372,5 +373,21 @@ func TestWeakPasswordsAreReported(t *testing.T) {
 	}
 	if got := redactCmd("curl https://admin:hunter22@host/x"); got != "curl https://admin:[redacted]@host/x" {
 		t.Errorf("command redacted as %q", got)
+	}
+}
+
+// Programs print connection strings when they fail; that text must not be stored as it is.
+func TestErrorTextIsRedacted(t *testing.T) {
+	leak := strings.Repeat("x", 140) + " cannot connect to postgres://app:S3cretPw@db/app, token=S3cretPw"
+	var c docker.ContainerJSON
+	if err := json.Unmarshal([]byte(`{"Name":"/app","State":{"Status":"running","Running":true,"Health":{"Status":"unhealthy","Log":[{"Output":"`+leak+`"}]},"Error":"`+leak+`"}}`), &c); err != nil {
+		t.Fatal(err)
+	}
+	r := rulesOf(ContainerRules(c, nil))
+	falco := FalcoAlert(FalcoEvent{Rule: "Shell in container", Priority: "Warning", Output: leak})
+	for what, got := range map[string]string{"health output": r["unhealthy"].Evidence, "Docker error": r["runtime-error"].Evidence, "Falco output": falco.Detail} {
+		if !strings.Contains(got, "cannot connect") || strings.Contains(got, "S3c") {
+			t.Errorf("%s: %q", what, got)
+		}
 	}
 }

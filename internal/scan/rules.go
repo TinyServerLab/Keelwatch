@@ -353,7 +353,7 @@ func ContainerRules(c docker.ContainerJSON, img *docker.ImageInspect) []model.Fi
 	if st.Health != nil && st.Health.Status == "unhealthy" {
 		ev := ""
 		if n := len(st.Health.Log); n > 0 {
-			ev = truncate(strings.TrimSpace(st.Health.Log[n-1].Output), 200)
+			ev = truncate(redactCmd(strings.TrimSpace(st.Health.Log[n-1].Output)), 200)
 		}
 		b.add("unhealthy", model.CatErrors, model.SevHigh, "", "Health check failing",
 			fmt.Sprintf("Health check has failed %d times in a row.", st.Health.FailingStreak),
@@ -361,7 +361,7 @@ func ContainerRules(c docker.ContainerJSON, img *docker.ImageInspect) []model.Fi
 	}
 	if st.Error != "" {
 		b.add("runtime-error", model.CatErrors, model.SevHigh, "", "Docker reported an error",
-			"The engine recorded an error for this container.", "Read the error and `journalctl -u docker`.", truncate(st.Error, 200))
+			"The engine recorded an error for this container.", "Read the error and `journalctl -u docker`.", truncate(redactCmd(st.Error), 200))
 	}
 	return b.out
 }
