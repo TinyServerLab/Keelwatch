@@ -710,8 +710,31 @@ func (e *Engine) AddAlert(ctx context.Context, a model.Alert) {
 
 func (e *Engine) watchEvents(ctx context.Context) {
 	backoff := time.Second
+	var last int64     // time of the newest event seen, in ns
+	var lost time.Time // when the previous stream ended
 	for ctx.Err() == nil {
-		err := e.dc.Events(ctx, func(ev docker.Event) {
+		since, seen := "", last
+		if last > 0 {
+			since = fmt.Sprintf("%d.%09d", last/1e9, last%1e9)
+		} else if !lost.IsZero() {
+			since = fmt.Sprint(lost.Unix())
+		}
+		connected := false
+		opened := func() {
+			connected = true
+			if gap := time.Since(lost); !lost.IsZero() && gap >= time.Minute {
+				// Docker only remembers recent events, and none from before its own restart.
+				e.AddAlert(ctx, model.Alert{ID: model.MakeID("events-gap", lost.String(), ""), Time: e.now(), Severity: model.SevInfo, Source: "keelwatch",
+					Title: fmt.Sprintf("Docker events were not watched for %d min", int(gap.Minutes())), Detail: "Keelwatch lost its connection to Docker. Commands run in containers during that time may be missing here."})
+				e.Trigger()
+			}
+			lost = time.Time{}
+		}
+		err := e.dc.Events(ctx, since, opened, func(ev docker.Event) {
+			if ev.TimeNano != 0 && ev.TimeNano <= seen {
+				return // already handled before the reconnect
+			}
+			last = max(last, ev.TimeNano)
 			backoff = time.Second
 			e.hmu.RLock()
 			hc := e.healthCmds
@@ -730,6 +753,9 @@ func (e *Engine) watchEvents(ctx context.Context) {
 		}
 		if err != nil {
 			e.log.Warn("event stream ended", "err", err)
+		}
+		if connected {
+			lost = time.Now()
 		}
 		select {
 		case <-time.After(backoff):

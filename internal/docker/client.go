@@ -126,10 +126,15 @@ func (c *Client) Stats(ctx context.Context, id string) (Stats, error) {
 	return v, c.get(ctx, "/containers/"+url.PathEscape(id)+"/stats?stream=false", &v)
 }
 
-// Events streams container events until ctx is cancelled. It returns when the
-// stream ends; callers should reconnect.
-func (c *Client) Events(ctx context.Context, fn func(Event)) error {
+// Events streams container events until ctx is cancelled, starting with those
+// Docker remembers from since ("seconds.nanoseconds", "" for only new ones).
+// opened runs once the stream is open. It returns when the stream ends; callers
+// should reconnect.
+func (c *Client) Events(ctx context.Context, since string, opened func(), fn func(Event)) error {
 	q := url.QueryEscape(`{"type":["container"]}`)
+	if since != "" {
+		q += "&since=" + since
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/events?filters="+q, nil)
 	if err != nil {
 		return err
@@ -142,6 +147,7 @@ func (c *Client) Events(ctx context.Context, fn func(Event)) error {
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("docker events: %s", resp.Status)
 	}
+	opened()
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -443,5 +449,6 @@ type Event struct {
 		ID         string
 		Attributes map[string]string
 	}
-	Time int64 `json:"time"`
+	Time     int64 `json:"time"`
+	TimeNano int64 `json:"timeNano"`
 }
