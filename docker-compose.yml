@@ -22,7 +22,7 @@ services:
     restart: unless-stopped
     environment:
       POST: 0          # read-only API: Keelwatch can never start/stop/exec anything
-      CONTAINERS: 1    # list, inspect, top, stats
+      CONTAINERS: 1    # list, inspect, top, stats (also allows reading logs and files)
       IMAGES: 1        # list/inspect, and image export for Trivy CVE scans
       INFO: 1
       NETWORKS: 1

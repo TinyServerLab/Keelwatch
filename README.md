@@ -56,9 +56,10 @@ Demo mode simulates a Raspberry Pi homelab with a realistic set of mistakes (a c
 
 ## How it's secured
 
-Keelwatch is a security tool with read access to your Docker API. It's designed so that access can't be turned against you:
+Keelwatch is a security tool with read access to your Docker API. It's designed to limit what that access could be used for:
 
 - **Read-only by construction.** The client only issues `GET` requests, and the default compose puts it behind [`docker-socket-proxy`](https://github.com/Tecnativa/docker-socket-proxy) with `POST=0`, `EXEC=0` on an `internal: true` network. Keelwatch could not start, stop or exec into a container even if compromised.
+- **What read access still means.** The Docker API also lets a reader see container settings and logs, and copy files out of containers. Anyone who took over Keelwatch could do the same, so keep it off the public internet and use a strong password.
 - **Distroless, non-root, read-only.** Static Go binary on `distroless/static:nonroot` (UID 65532), `read_only: true`, `cap_drop: ALL`, `no-new-privileges`, memory/CPU/PID limits. Keelwatch audits itself and scores well.
 - **No third-party Go dependencies.** Standard library only, so there is no transitive supply chain to compromise.
 - **Secrets never stored or shown.** Leaked values are redacted before they reach the database, API or notifications. Keelwatch's own secrets support `*_FILE` (Docker secrets).
