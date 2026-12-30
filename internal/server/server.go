@@ -3,8 +3,10 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -93,12 +95,19 @@ func (s *Server) Handler() http.Handler {
 	static := http.FileServer(http.FS(sub))
 	mux.Handle("GET /assets/", static)
 	mux.Handle("GET /favicon.svg", static)
+	// Asset URLs carry a content hash so browsers and CDNs (Cloudflare caches .js/.css) fetch new files after an upgrade.
+	index, _ := fs.ReadFile(sub, "index.html")
+	for _, a := range []string{"assets/app.js", "assets/style.css"} {
+		data, _ := fs.ReadFile(sub, a)
+		sum := sha256.Sum256(data)
+		index = []byte(strings.Replace(string(index), a+`"`, a+"?v="+hex.EncodeToString(sum[:5])+`"`, 1))
+	}
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
 			return
 		}
-		b, _ := fs.ReadFile(sub, "index.html")
+		b := index
 		if base := s.base(); base != "" {
 			b = []byte(strings.Replace(string(b), "<head>", "<head>\n<base href=\""+base+"/\">", 1))
 		}
