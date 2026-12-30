@@ -237,6 +237,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		Version      string               `json:"version"`
 		Demo         bool                 `json:"demo"`
 		Agent        *store.AgentInfo     `json:"agent,omitempty"` // set for a remote host
+		ScanFailure  *store.ScanFailure   `json:"scanFailure,omitempty"`
 	}
 	hs := s.storeFor(w, r)
 	if hs == nil {
@@ -246,6 +247,10 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		if st.Agent != nil {
 			cp := *st.Agent
 			out.Agent = &cp
+		}
+		if st.ScanFailure != nil {
+			cp := *st.ScanFailure
+			out.ScanFailure = &cp
 		}
 		if st.Snapshot != nil {
 			cp := *st.Snapshot
@@ -608,7 +613,7 @@ type hostRow struct {
 }
 
 func hostSummary(id string, st *store.State, now time.Time) hostRow {
-	h := hostRow{ID: id, Name: id, Remote: id != "", Counts: map[model.Severity]int{}}
+	h := hostRow{ID: id, Name: id, Remote: id != "", Stale: st.ScanFailure != nil, Counts: map[model.Severity]int{}}
 	if st.Snapshot == nil {
 		return h
 	}

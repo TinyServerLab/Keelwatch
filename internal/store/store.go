@@ -40,6 +40,14 @@ type State struct {
 	RemovedHosts map[string]time.Time `json:"removedHosts,omitempty"`
 	// Notify holds channel settings saved on the Settings page; empty fields fall back to env.
 	Notify notify.Config `json:"notify"`
+	// ScanFailure is set while scans of this host fail; Snapshot is then out of date.
+	ScanFailure *ScanFailure `json:"scanFailure,omitempty"`
+}
+
+type ScanFailure struct {
+	Since    time.Time `json:"since"`
+	Error    string    `json:"error"`
+	Notified bool      `json:"notified,omitempty"`
 }
 
 // AgentInfo describes the last report a hub received from a remote agent.

@@ -98,7 +98,14 @@ func (e *Engine) Run(ctx context.Context) {
 	if e.CVEEnabled() {
 		go e.cveWorker(ctx)
 	}
-	e.ScanNow(ctx)
+	var retry <-chan time.Time
+	scanNow := func() {
+		retry = nil
+		if !e.ScanNow(ctx) {
+			retry = time.After(time.Minute)
+		}
+	}
+	scanNow()
 	t := time.NewTicker(e.cfg.ScanInterval)
 	defer t.Stop()
 	for {
@@ -106,7 +113,9 @@ func (e *Engine) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			e.ScanNow(ctx)
+			scanNow()
+		case <-retry:
+			scanNow()
 		case <-e.trig:
 			// debounce bursts of events (compose up starts many containers)
 			select {
@@ -114,16 +123,17 @@ func (e *Engine) Run(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			}
-			e.ScanNow(ctx)
+			scanNow()
 		}
 	}
 }
 
-func (e *Engine) ScanNow(ctx context.Context) {
+// ScanNow scans unless a scan is already running. It returns false if the scan failed.
+func (e *Engine) ScanNow(ctx context.Context) bool {
 	e.mu.Lock()
 	if e.busy {
 		e.mu.Unlock()
-		return
+		return true
 	}
 	e.busy = true
 	e.mu.Unlock()
@@ -132,12 +142,53 @@ func (e *Engine) ScanNow(ctx context.Context) {
 	snap, err := e.scan(ctx)
 	if err != nil {
 		e.log.Error("scan failed", "err", err)
-		return
+		if ctx.Err() == nil { // not just shutting down
+			e.recordFailure(ctx, err)
+		}
+		return false
 	}
 	snap.DurationMs = time.Since(start).Milliseconds()
 	toNotify := e.commit(ctx, snap)
 	go e.sendFindings(ctx, snap, toNotify)
 	e.log.Info("scan complete", "score", snap.Score, "findings", len(snap.Findings), "containers", len(snap.Containers), "ms", snap.DurationMs)
+	return true
+}
+
+// announceFailureAfter leaves time for a Docker restart before anyone is alerted.
+const announceFailureAfter = 5 * time.Minute
+
+// recordFailure keeps the failure for the dashboard and announces it once if it
+// lasts, whatever the minimum severity: until it is fixed nothing else is reported.
+func (e *Engine) recordFailure(ctx context.Context, scanErr error) {
+	now := e.now()
+	var f store.ScanFailure
+	host := ""
+	_ = e.st.Update(func(s *store.State) {
+		if s.ScanFailure == nil {
+			s.ScanFailure = &store.ScanFailure{Since: now}
+		}
+		s.ScanFailure.Error = scanErr.Error()
+		f = *s.ScanFailure
+		if s.Snapshot != nil {
+			host = s.Snapshot.Host.Name
+		}
+	})
+	if f.Notified || now.Sub(f.Since) < announceFailureAfter || e.notif == nil || !e.notif.Enabled() {
+		return
+	}
+	err := e.notif.Send(ctx, notify.Message{Title: "Keelwatch [" + orHost(host) + "]: scans are failing",
+		Body: "This host is not being checked since " + f.Since.Format(time.RFC3339) + ".\n" + f.Error, Severity: string(model.SevCritical), URL: e.cfg.BaseURL})
+	if err != nil {
+		e.log.Warn("notify failed", "err", err)
+		if !errors.Is(err, notify.ErrPartial) {
+			return
+		}
+	}
+	_ = e.st.Update(func(s *store.State) {
+		if s.ScanFailure != nil {
+			s.ScanFailure.Notified = true
+		}
+	})
 }
 
 // ScanOnce runs a single synchronous scan (used by the CLI `scan` command).
@@ -579,6 +630,7 @@ func (e *Engine) commit(ctx context.Context, snap *model.Snapshot) []model.Findi
 			s.History = append(s.History, point)
 		}
 		s.Snapshot = snap
+		s.ScanFailure = nil
 	})
 	if e.cfg.AfterCommit != nil {
 		go e.cfg.AfterCommit(ctx)

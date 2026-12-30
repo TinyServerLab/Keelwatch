@@ -309,6 +309,17 @@ func TestAgentHub(t *testing.T) {
 		hosts[1].Score != snap.Score || hosts[1].Debt.Open == 0 {
 		t.Fatalf("hosts: %+v (agent score %d)", hosts, snap.Score)
 	}
+	// The hub's own Docker is unreachable: the dashboard has to say so.
+	heng.ScanNow(ctx)
+	r, _ = c.Get(ts.URL + "/api/state")
+	if b, _ := io.ReadAll(r.Body); !strings.Contains(string(b), `"scanFailure":{"since":`) {
+		t.Errorf("failed scan not in state: %s", b)
+	}
+	r, _ = c.Get(ts.URL + "/api/hosts")
+	_ = json.NewDecoder(r.Body).Decode(&hosts)
+	if !hosts[0].Stale || hosts[1].Stale {
+		t.Errorf("only the hub's own host should be stale: %+v", hosts)
+	}
 	if r, _ := c.Get(ts.URL + "/api/state?host=../pi-b"); r.StatusCode != 404 {
 		t.Errorf("unknown host: %d", r.StatusCode)
 	}
