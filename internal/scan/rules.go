@@ -229,7 +229,7 @@ func ContainerRules(c docker.ContainerJSON, img *docker.ImageInspect) []model.Fi
 		if h.Weak {
 			sev = model.SevCritical
 			title = "Default/weak credential in " + h.Key
-			detail = "The value is a well-known default that attackers try first."
+			detail = "The value is a well-known default or very short, so it is quickly guessed."
 			fix = "Set a strong random value (e.g. `openssl rand -base64 32`) and store it as a Docker secret."
 		}
 		b.addD("env-secret", h.Key, model.CatCredentials, sev, "", title, detail, fix, h.Key+"="+h.Redacted)

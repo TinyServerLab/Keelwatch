@@ -346,3 +346,31 @@ func TestComposeReferencesAreNotSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestWeakPasswordsAreReported(t *testing.T) {
+	for line, want := range map[string]string{
+		"DB_PASSWORD: ${DB_PASSWORD:-postgres}":             "weak default credential",
+		"DB_PASSWORD: ${DB_PASSWORD-hunter2hunter2}":        "plaintext secret",
+		"DB_PASSWORD: ${DB_PASSWORD:-}":                     "",
+		"DB_PASSWORD: ${DB_PASSWORD:-${OTHER}}":             "",
+		"DB_PASSWORD: pi4":                                  "very short password",
+		"MYSQL_ROOT_PASS=abc12":                             "very short password",
+		"MYSQL_ALLOW_EMPTY_PASSWORD: yes":                   "",
+		"MYSQL_RANDOM_ROOT_PASSWORD=1":                      "",
+		"BYPASS: 12":                                        "",
+		"ADMIN_URL: https://admin:hunter22@host/x":          "URL with password",
+		"ADMIN_URL: https://admin:${ADMIN_PASSWORD}@host/x": "",
+		"SITE_URL: https://host:8443/a@b":                   "",
+	} {
+		if k := kinds(line); k != want {
+			t.Errorf("%s: got %q, want %q", line, k, want)
+		}
+	}
+	// The hash of a very short value would give it away.
+	if r := Redact("pi4"); strings.Contains(r, "sha256") {
+		t.Errorf("short value redacted as %s", r)
+	}
+	if got := redactCmd("curl https://admin:hunter22@host/x"); got != "curl https://admin:[redacted]@host/x" {
+		t.Errorf("command redacted as %q", got)
+	}
+}

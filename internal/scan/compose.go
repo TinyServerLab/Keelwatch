@@ -73,7 +73,7 @@ func ComposeRules(dirs []string) []model.Finding {
 				case env && h.Hit.Weak:
 					fb.addD("env-file-weak", disc, model.CatCredentials, model.SevHigh, "",
 						"Default/weak credential in "+name+": "+h.Hit.Key,
-						"Well-known default values are the first thing attackers try.",
+						"Well-known defaults and very short values are quickly guessed.",
 						"Generate a strong value: `openssl rand -base64 32`.", ev)
 				}
 			}
