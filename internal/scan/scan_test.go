@@ -319,3 +319,30 @@ func TestPatchReportedNextToMajorUpdate(t *testing.T) {
 		t.Errorf("got %v with %d ids", got, len(ids))
 	}
 }
+
+// kinds returns what scanText reports for one line, "" for nothing.
+func kinds(line string) string {
+	hits := scanText(line)
+	if len(hits) == 0 {
+		return ""
+	}
+	return hits[0].Hit.Kind
+}
+
+func TestComposeReferencesAreNotSecrets(t *testing.T) {
+	for _, line := range []string{
+		"secrets: [db_password, api_token]",
+		"DB_PASSWORD: $DB_PASSWORD",
+		`- "DB_PASSWORD=$DB_PASSWORD"`,
+		"DB_PASSWORD: ${DB_PASSWORD:?set it}",
+	} {
+		if k := kinds(line); k != "" {
+			t.Errorf("%s: reported as %s", line, k)
+		}
+	}
+	for _, line := range []string{"DB_PASSWORD: $ecret-with-more", "client_secret: [abcdefgh]"} {
+		if kinds(line) == "" {
+			t.Errorf("%s: not reported", line)
+		}
+	}
+}

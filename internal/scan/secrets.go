@@ -144,6 +144,9 @@ func scanEnv(env []string) []secretHit {
 
 var kvLineRe = regexp.MustCompile(`^\s*-?\s*["']?([A-Za-z_][A-Za-z0-9_.\-]*)["']?\s*[:=]\s*(.+?)\s*$`)
 
+// varRef is a whole value taken from a variable: compose fills in $VAR like ${VAR}.
+var varRef = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
+
 // scanText checks a compose/.env file line by line.
 func scanText(content string) []struct {
 	Line int
@@ -160,7 +163,13 @@ func scanText(content string) []struct {
 		}
 		var hit *secretHit
 		if m := kvLineRe.FindStringSubmatch(t); m != nil {
-			hit = classifyKV(m[1], m[2])
+			val := strings.Trim(m[2], `"'`)
+			switch {
+			case m[1] == "secrets" && strings.HasPrefix(val, "["): // names of Docker secrets, the recommended setup
+			case varRef.MatchString(val):
+			default:
+				hit = classifyKV(m[1], val)
+			}
 		} else {
 			for _, p := range secretPatterns {
 				if p.Re.MatchString(t) {
