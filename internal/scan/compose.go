@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -88,7 +89,7 @@ func ComposeRules(dirs []string) []model.Finding {
 					fb.add("env-not-gitignored", model.CatCredentials, model.SevMedium, "",
 						".env file is not git-ignored",
 						"This file sits in a Git repository whose .gitignore does not exclude it, so it can be committed and pushed.",
-						"Add `.env` to .gitignore. If it was ever committed, rotate the secrets and purge them from history.", p)
+						"Add `"+name+"` to .gitignore. If it was ever committed, rotate the secrets and purge them from history.", p)
 				}
 			}
 			out = append(out, fb.out...)
@@ -98,21 +99,18 @@ func ComposeRules(dirs []string) []model.Finding {
 	return out
 }
 
+// inGitRepoUnignored reports whether p is in a Git repository that would let it be committed.
 func inGitRepoUnignored(p string) bool {
+	for _, ext := range []string{".example", ".sample", ".template", ".dist"} { // meant to be committed
+		if strings.HasSuffix(strings.ToLower(p), ext) {
+			return false
+		}
+	}
 	dir := filepath.Dir(p)
 	for i := 0; i < 6; i++ {
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			gi, err := os.ReadFile(filepath.Join(dir, ".gitignore"))
-			if err != nil {
-				return true
-			}
-			for _, l := range strings.Split(string(gi), "\n") {
-				l = strings.TrimSpace(l)
-				if l == ".env" || l == "*.env" || l == ".env*" || l == "/.env" || l == ".env.*" {
-					return false
-				}
-			}
-			return true
+			rel, err := filepath.Rel(dir, p)
+			return err == nil && !gitIgnored(dir, filepath.ToSlash(rel))
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -121,4 +119,78 @@ func inGitRepoUnignored(p string) bool {
 		dir = parent
 	}
 	return false
+}
+
+// gitIgnored applies the .gitignore files from the repository root down to rel.
+// shortcut: a user's global Git excludes are outside the mounted folder and are not read.
+func gitIgnored(repo, rel string) bool {
+	parts := strings.Split(rel, "/")
+	for n := 1; n <= len(parts); n++ { // an ignored folder ignores everything below it
+		ignored := gitMatch(filepath.Join(repo, ".git", "info", "exclude"), strings.Join(parts[:n], "/"), n < len(parts), false)
+		for d := 0; d < n; d++ {
+			file := filepath.Join(repo, filepath.Join(parts[:d]...), ".gitignore")
+			ignored = gitMatch(file, strings.Join(parts[d:n], "/"), n < len(parts), ignored)
+		}
+		if ignored {
+			return true
+		}
+	}
+	return false
+}
+
+// gitMatch returns the verdict of the last matching line of an ignore file, or prev.
+func gitMatch(file, rel string, isDir, prev bool) bool {
+	b, _ := os.ReadFile(file)
+	for _, l := range strings.Split(string(b), "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" || l[0] == '#' {
+			continue
+		}
+		l, negated := strings.CutPrefix(l, "!")
+		l, dirOnly := strings.CutSuffix(l, "/")
+		if dirOnly && !isDir {
+			continue
+		}
+		if re, err := regexp.Compile(gitGlob(l)); err == nil && re.MatchString(rel) {
+			prev = !negated
+		}
+	}
+	return prev
+}
+
+// gitGlob turns a .gitignore pattern into a regular expression.
+func gitGlob(p string) string {
+	var re strings.Builder
+	re.WriteString("^")
+	if !strings.Contains(p, "/") {
+		re.WriteString("(?:.*/)?") // no slash: matches at any depth
+	}
+	p = strings.TrimPrefix(p, "/")
+	for i := 0; i < len(p); i++ {
+		switch {
+		case strings.HasPrefix(p[i:], "**/"):
+			re.WriteString("(?:.*/)?")
+			i += 2
+		case strings.HasPrefix(p[i:], "**"):
+			re.WriteString(".*")
+			i++
+		case p[i] == '*':
+			re.WriteString("[^/]*")
+		case p[i] == '?':
+			re.WriteString("[^/]")
+		case p[i] == '[' && strings.Contains(p[i:], "]"):
+			end := i + strings.Index(p[i:], "]")
+			re.WriteString(strings.Replace(p[i:end+1], "[!", "[^", 1))
+			i = end
+		case p[i] == '\\' && i+1 < len(p):
+			i++
+			re.WriteString(regexp.QuoteMeta(p[i : i+1]))
+		default:
+			if strings.IndexByte(`.+()|^$]{}`, p[i]) >= 0 {
+				re.WriteByte('\\')
+			}
+			re.WriteByte(p[i])
+		}
+	}
+	return re.String() + "$"
 }
