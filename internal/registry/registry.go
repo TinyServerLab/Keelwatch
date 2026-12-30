@@ -280,11 +280,12 @@ func cmpNums(a, b []int) int {
 }
 
 var digitsRe = regexp.MustCompile(`\d+`)
+var archRe = regexp.MustCompile(`(?i)arm|amd|x86|386`)
 
 // cmpSuffix compares suffixes that differ only in their numbers, such as
 // -alpine3.20 and -alpine3.21. ok is false for a different variant.
 func cmpSuffix(a, b string) (c int, ok bool) {
-	if digitsRe.ReplaceAllString(a, "#") != digitsRe.ReplaceAllString(b, "#") {
+	if a != b && archRe.MatchString(b) || digitsRe.ReplaceAllString(a, "#") != digitsRe.ReplaceAllString(b, "#") {
 		return 0, false
 	}
 	var na, nb []int
@@ -320,11 +321,11 @@ func newestTag(cur version, tags []string) (string, string) {
 	}
 	sort.Slice(cands, func(i, j int) bool {
 		a, b := cands[i], cands[j]
+		if (a.suffix == cur.suffix) != (b.suffix == cur.suffix) {
+			return a.suffix == cur.suffix // the variant in use, e.g. -jdk17, as long as it gets updates
+		}
 		if c := cmpNums(a.nums, b.nums); c != 0 {
 			return c > 0
-		}
-		if (a.suffix == cur.suffix) != (b.suffix == cur.suffix) {
-			return a.suffix == cur.suffix // the variant in use, e.g. -php8.2
 		}
 		c, _ := cmpSuffix(a.suffix, b.suffix)
 		return c > 0

@@ -74,6 +74,8 @@ func TestNewestTagWithNumberedSuffix(t *testing.T) {
 		{"4.0.1.2940-ls45", []string{"4.0.9.3100-ls60"}, "4.0.9.3100-ls60"},
 		{"6.4-php8.2", []string{"6.6-php8.1", "6.6-php8.2", "6.6-php8.3"}, "6.6-php8.2"}, // same variant wins
 		{"16.4-alpine3.20", []string{"16.6-alpine3.19"}, ""},                             // never an older base
+		{"10.1.5-jdk17", []string{"10.1.8-jdk17", "10.1.9-jdk21"}, "10.1.8-jdk17"},
+		{"1.25-arm32v7", []string{"1.27-arm64v8"}, ""}, // another CPU type
 		{"16.4-alpine3.20", []string{"16.6-bookworm", "16.6"}, ""},
 		{"16.4-alpine3.20", []string{"16.4-alpine3.21"}, ""}, // same version: not an update
 	} {
