@@ -42,3 +42,9 @@ func TestParseProxies(t *testing.T) {
 		}
 	}
 }
+
+func TestFailOnTypoIsAnError(t *testing.T) {
+	if code := cliScan([]string{"--fail-on", "crit"}); code != 2 {
+		t.Errorf("exit %d for an unknown severity, want 2", code)
+	}
+}

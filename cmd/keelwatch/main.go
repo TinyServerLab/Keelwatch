@@ -33,7 +33,7 @@ import (
 	"github.com/keelwatch/keelwatch/internal/store"
 )
 
-var version = "0.1.1"
+var version = "dev"
 
 var basePathRe = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)+$`)
 
@@ -301,8 +301,12 @@ func healthcheck() int {
 func cliScan(args []string) int {
 	fs := flag.NewFlagSet("scan", flag.ExitOnError)
 	asJSON := fs.Bool("json", false, "print the full report as JSON")
-	failOn := fs.String("fail-on", "", "exit 3 if a finding at this severity or above exists, 4 if the scan was incomplete (critical|high|medium)")
+	failOn := fs.String("fail-on", "", "exit 3 if a finding at this severity or above exists, 4 if the scan was incomplete (critical|high|medium|low)")
 	_ = fs.Parse(args)
+	if *failOn != "" && model.Severity(strings.ToLower(*failOn)).Rank() == 0 {
+		fmt.Fprintf(os.Stderr, "error: --fail-on %q is not one of critical, high, medium, low\n", *failOn)
+		return 2
+	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
