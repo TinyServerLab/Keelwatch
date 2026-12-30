@@ -114,9 +114,8 @@ func classifyKV(key, val string) *secretHit {
 	if val == "" {
 		return nil
 	}
-	real := varPassword.ReplaceAllString(val, "://@")
 	for _, p := range secretPatterns {
-		if p.Re.MatchString(real) {
+		if p.Re.MatchString(val) {
 			return &secretHit{Key: key, Kind: p.Name, Known: true, Redacted: Redact(val)}
 		}
 	}
@@ -197,7 +196,7 @@ func scanText(content string) []struct {
 			case m[1] == "secrets" && strings.HasPrefix(val, "["): // names of Docker secrets, the recommended setup
 			case varRef.MatchString(val):
 			default:
-				hit = classifyKV(m[1], val)
+				hit = classifyKV(m[1], varPassword.ReplaceAllString(val, "://@"))
 			}
 		} else {
 			t = varPassword.ReplaceAllString(t, "://@")

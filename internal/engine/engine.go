@@ -313,7 +313,7 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 		health[x.c.DisplayName()] = scan.HealthCmd(x.c)
 	}
 	e.hmu.Lock()
-	e.healthCmds = health
+	e.healthCmds = maps.Clone(health) // events change it while this scan goes on
 	e.hmu.Unlock()
 
 	// Runtime: processes + resources of running containers.
@@ -410,7 +410,7 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 				return
 			}
 			st := e.reg.Check(ctx, r.ref, imgByID[r.id].RepoDigests)
-			if updateFailed(st) && cur != nil && !updateFailed(cur) {
+			if updateFailed(st) && cur != nil && cur.RemoteDigs != "" && !(st.NoTags && cur.NoTags) { // keep what is still known
 				kept := *cur
 				kept.LastError, kept.FailedAt = st.Error, st.CheckedAt
 				if st.NoTags {
@@ -539,7 +539,11 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 			}
 		}
 		if imagesErr == nil {
-			maps.DeleteFunc(s.ImageScans, func(id string, _ *model.ImageScan) bool { _, ok := imgByID[id]; return !ok })
+			inUse := map[string]bool{} // an image can be in use without being listed
+			for _, r := range refs {
+				inUse[r.id] = true
+			}
+			maps.DeleteFunc(s.ImageScans, func(id string, _ *model.ImageScan) bool { _, ok := imgByID[id]; return !ok && !inUse[id] })
 		}
 		// A container is often recreated under the same name, so its baseline is kept for a month.
 		maps.DeleteFunc(s.Baselines, func(name string, b *store.Baseline) bool {
@@ -718,6 +722,8 @@ func (e *Engine) healthCmd(ctx context.Context, name, id string) string {
 	if known {
 		return hc
 	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second) // other events are waiting
+	defer cancel()
 	c, err := e.dc.InspectContainer(ctx, id)
 	if err != nil {
 		return ""
@@ -815,7 +821,7 @@ const retryAfter = time.Hour
 func due(now, checked, failedAt time.Time, failed bool, ttl time.Duration) bool {
 	retry := min(ttl, retryAfter)
 	if failed {
-		return now.Sub(checked) >= retry
+		return now.Sub(checked) >= retry && now.Sub(failedAt) >= retry
 	}
 	return now.Sub(checked) >= ttl && now.Sub(failedAt) >= retry
 }

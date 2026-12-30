@@ -357,7 +357,7 @@ func ContainerRules(c docker.ContainerJSON, img *docker.ImageInspect) []model.Fi
 		}
 		if stoppedByHand[st.ExitCode] {
 			sev = model.SevInfo
-			detail = "Stopped by a signal (manual stop)."
+			detail = "Stopped by a signal: usually a manual stop, or the host ended it (exit code 137, for example when its memory ran out)."
 		}
 		b.add("exited-error", model.CatErrors, sev, "", fmt.Sprintf("Exited with error code %d", st.ExitCode),
 			detail, "Check `docker logs --tail 100 "+name+"`.", "exit code "+fmt.Sprint(st.ExitCode))

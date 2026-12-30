@@ -91,7 +91,7 @@ func main() {
 			fmt.Println("keelwatch", version)
 			return
 		case "help", "--help", "-h":
-			fmt.Println("usage: keelwatch [serve|scan [--json] [--fail-on critical|high]|healthcheck|version]")
+			fmt.Println("usage: keelwatch [serve|scan [--json] [--fail-on critical|high|medium|low]|healthcheck|version]")
 			return
 		case "serve":
 		default:

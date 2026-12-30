@@ -194,3 +194,82 @@ func TestStateForgetsDeletedImagesAndContainers(t *testing.T) {
 		t.Errorf("after a failed image list: %s, want 2 1 2", sizes())
 	}
 }
+
+// Scans, events and commands in new containers all use the health-check list; run with -race.
+func TestHealthCommandsDuringScans(t *testing.T) {
+	js := `{"Id":"c","Name":"/web","Config":{"Healthcheck":{"Test":["CMD","true"]}}}`
+	e, st, _ := fakeDocker(t, Config{}, &fakeSource{now: time.Now().UTC()}, nil, map[string]string{
+		"/info": `{}`, "/containers/json": `[{"Id":"c"}]`, "/containers/c/json": js, "/containers/n/json": js})
+	_ = st.Update(func(s *store.State) {
+		for i := range 500 {
+			s.Baselines[fmt.Sprint(i)] = &store.Baseline{LastScan: time.Now()}
+		}
+	})
+	stop, done := make(chan bool), make(chan bool)
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+				e.healthCmd(context.Background(), fmt.Sprint("new", i), "n")
+			}
+		}
+	}()
+	for range 20 {
+		scanOK(t, e)
+	}
+	close(stop)
+	<-done
+}
+
+// An image can be in use without being listed, e.g. after a forced removal of its tag.
+func TestUnlistedImageInUseKeepsItsResult(t *testing.T) {
+	f := &fakeSource{now: time.Now().UTC()}
+	e, _, _ := fakeDocker(t, Config{}, f, nil, map[string]string{"/info": `{}`, "/containers/json": `[{"Id":"c"}]`, "/images/json": `[]`,
+		"/containers/c/json": `{"Id":"c","Name":"/web","Image":"i","Config":{"Image":"x:1"}}`})
+	for i := range 3 {
+		if snap := scanOK(t, e); !strings.Contains(rules(snap), " cve-critical ") {
+			t.Errorf("scan %d lost the CVE finding", i+1)
+		}
+	}
+	if n := f.cve.Load(); n != 1 {
+		t.Errorf("scanned %d times, want once", n)
+	}
+}
+
+type scriptedRegistry struct{ answers []*model.UpdateStatus }
+
+func (r *scriptedRegistry) Check(context.Context, string, []string) *model.UpdateStatus {
+	a := r.answers[0]
+	r.answers = r.answers[1:]
+	return a
+}
+
+func TestNewBuildSurvivesRegistryTrouble(t *testing.T) {
+	f := &fakeSource{now: time.Now().UTC()}
+	e, _, _ := fakeDocker(t, Config{CheckUpdates: true}, f, nil, map[string]string{"/info": `{}`, "/containers/json": `[{"Id":"c"}]`,
+		"/images/json":       `[{"Id":"i","RepoTags":["x:1"],"RepoDigests":["x@sha256:old"]}]`,
+		"/containers/c/json": `{"Id":"c","Name":"/web","Image":"i","Config":{"Image":"x:1"}}`})
+	start := f.now
+	at := func(h int) time.Time { return start.Add(time.Duration(h) * time.Hour) }
+	reg := &scriptedRegistry{answers: []*model.UpdateStatus{
+		{Ref: "x:1", CheckedAt: at(0), RemoteDigs: "sha256:new", Error: "version list: 429", NoTags: true},
+		{Ref: "x:1", CheckedAt: at(2), Error: "no network"},
+		{Ref: "x:1", CheckedAt: at(4), RemoteDigs: "sha256:new", NewestTag: "1.1", Bump: "minor"},
+		{Ref: "x:1", CheckedAt: at(12), RemoteDigs: "sha256:newer", Error: "version list: 429", NoTags: true},
+	}}
+	e.reg = reg
+	for i, h := range []int{0, 2, 4, 12} {
+		f.now = at(h)
+		for range 2 { // the second scan must use the cached answer
+			if u := scanOK(t, e).Images[0].Update; !u.DigestNew || (h >= 4) != (u.NewestTag == "1.1") || h == 12 && u.RemoteDigs != "sha256:newer" {
+				t.Errorf("after %d h: %+v", h, u)
+			}
+		}
+		if left := len(reg.answers); left != 3-i {
+			t.Fatalf("after %d h: %d answers left, want %d", h, left, 3-i)
+		}
+	}
+}

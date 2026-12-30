@@ -3,11 +3,12 @@
 package store
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
@@ -135,7 +136,16 @@ func (s *Store) Update(fn func(*State)) error {
 		s.st.History = s.st.History[len(s.st.History)-maxHistory:]
 	}
 	if len(s.st.Alerts) > maxAlerts {
-		sort.Slice(s.st.Alerts, func(i, j int) bool { return s.st.Alerts[i].Time.After(s.st.Alerts[j].Time) })
+		// Keep open alerts before acknowledged ones, then the most severe, then the newest.
+		slices.SortFunc(s.st.Alerts, func(a, b model.Alert) int {
+			if a.Acked != b.Acked {
+				if a.Acked {
+					return 1
+				}
+				return -1
+			}
+			return cmp.Or(b.Severity.Rank()-a.Severity.Rank(), b.Time.Compare(a.Time))
+		})
 		s.st.Alerts = s.st.Alerts[:maxAlerts]
 	}
 	return s.saveLocked()

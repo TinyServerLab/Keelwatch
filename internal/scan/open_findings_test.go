@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,7 +114,14 @@ func TestComposeSecretKeepsItsIDWhenLinesMove(t *testing.T) {
 	if n := len(two); n < 2*len(one)-3 || two[len(two)-len(one)+1:] != one[1:] {
 		t.Errorf("a new secret above took over the accepted ID: %s then %s", one, two)
 	}
-	if same := ids("API_TOKEN: abcdefgh12345678\nAPI_TOKEN: abcdefgh12345678\n"); len(same) <= len(one) {
+	if same := strings.Fields(ids("API_TOKEN: abcdefgh12345678\nAPI_TOKEN: abcdefgh12345678\n")); len(same) != 2 || strings.Trim(same[0], "[]") == strings.Trim(same[1], "[]") {
 		t.Error("the same secret in two services must stay two findings")
+	}
+}
+
+// Values in a running container are final: a $ there is part of the password.
+func TestContainerPasswordsMayStartWithDollar(t *testing.T) {
+	if hits := scanEnv([]string{"DATABASE_URL=postgres://app:$tr0ngPass1@db/app"}); len(hits) != 1 || !hits[0].Known {
+		t.Errorf("not reported: %+v", hits)
 	}
 }

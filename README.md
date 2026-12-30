@@ -45,6 +45,20 @@ Open **http://127.0.0.1:8900** (or `/keelwatch` below it, the path set in `.env.
 
 Edit the `- ./:/compose:ro` line in `docker-compose.yml` to point at the folder holding your stacks (for example `/srv/pi5-lab/stacks:/compose:ro`) so compose and `.env` files are audited too.
 
+### Updating
+
+```bash
+git pull && docker compose pull keelwatch && docker compose up -d
+```
+
+**From 0.1.10 or older:** `docker-compose.yml` no longer joins the `shared-web` network. If your reverse proxy reaches Keelwatch through it, add this line to `.env` after `git pull` and before the other two commands, or the proxy (and agents that report through it) lose the connection:
+
+```
+COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml
+```
+
+With this line Compose no longer picks up a `docker-compose.override.yml` by itself; if you have one, add it at the end, after another `:`. You also need to sign in again once, and secrets you accepted in compose files are listed once more.
+
 ### Try it without touching your host
 
 ```bash
