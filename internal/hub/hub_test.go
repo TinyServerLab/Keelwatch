@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -48,5 +49,27 @@ func TestAckSync(t *testing.T) {
 	Apply(agentSt, r)
 	if !agentSt.Alerts[0].Acked || len(agentSt.Snapshot.Findings) != 0 || agentSt.Suppressed["x"] != "agent note" {
 		t.Fatalf("agent did not apply reply: %+v", agentSt)
+	}
+}
+
+// The dashboard encodes the stored snapshot after the store lock is released, so Rescore must not edit it.
+func TestRescoreLeavesOldSnapshotAlone(t *testing.T) {
+	st := &store.State{Suppressed: map[string]string{}, Snapshot: &model.Snapshot{
+		ScannedAt:  time.Now(),
+		Containers: []model.ContainerView{{ID: "a"}, {ID: "b"}},
+		Findings: []model.Finding{
+			{ID: "1", Severity: model.SevCritical, Category: model.CatConfig, TargetType: model.TargetContainer, TargetID: "b", FirstSeen: time.Now()},
+		},
+	}}
+	Rescore(st)
+	old := st.Snapshot
+	before, _ := json.Marshal(old)
+	st.Suppressed["1"] = "ok"
+	Rescore(st)
+	if after, _ := json.Marshal(old); string(after) != string(before) {
+		t.Errorf("snapshot changed under its readers:\n%s\n%s", before, after)
+	}
+	if st.Snapshot.Score != 100 {
+		t.Errorf("suppression not applied: score %d", st.Snapshot.Score)
 	}
 }

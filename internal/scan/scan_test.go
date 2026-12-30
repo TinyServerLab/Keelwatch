@@ -169,6 +169,91 @@ func TestEventAlertIgnoresHealthchecks(t *testing.T) {
 	}
 }
 
+func TestEventAlertOnlyIgnoresTheExactHealthcheck(t *testing.T) {
+	health := func(shell []string, test ...string) string {
+		var c docker.ContainerJSON
+		c.Config.Shell = shell
+		c.Config.Healthcheck = &struct{ Test []string }{test}
+		return HealthCmd(c)
+	}
+	script := health(nil, "CMD", "healthcheck.sh", "--connect")
+	curl := health(nil, "CMD-SHELL", "curl -f http://localhost/health || exit 1")
+	padded := health(nil, "CMD-SHELL", "  curl -f localhost ")
+	bash := health([]string{"/bin/bash", "-o", "pipefail", "-c"}, "CMD-SHELL", "curl -f localhost | grep ok")
+	for _, tc := range []struct {
+		hc, cmd string
+		alert   bool
+	}{
+		{script, "healthcheck.sh --connect", false},
+		{script, "sh", true},
+		{script, "healthcheck.sh", true},
+		{curl, "/bin/sh -c curl -f http://localhost/health || exit 1", false},
+		{curl, "/bin/sh -c curl -f http://localhost/health || exit 1; cat /run/secrets/db", true},
+		{curl, "sh", true},
+		{padded, "/bin/sh -c   curl -f localhost ", false},
+		{padded, "curl -f localhost --upload-file /etc/passwd", true},
+		{bash, "/bin/bash -o pipefail -c curl -f localhost | grep ok", false},
+		{bash, "bash", true},
+	} {
+		ev := docker.Event{Type: "container", Action: "exec_start: " + tc.cmd, Time: time.Now().Unix()}
+		ev.Actor.Attributes = map[string]string{"name": "web"}
+		if got := EventAlert(ev, map[string]string{"web": tc.hc}) != nil; got != tc.alert {
+			t.Errorf("health check %q, exec %q: alert=%v, want %v", tc.hc, tc.cmd, got, tc.alert)
+		}
+	}
+}
+
+func TestCommandSecretsAreRedacted(t *testing.T) {
+	const pw = "S3cretPw"
+	for _, cmd := range []string{
+		"mysqldump -uroot -p" + pw + " app",
+		"mariadb-dump -u root -p'" + pw + " two' app",
+		"mysql --password=" + pw + " -e status",
+		"mysql --user root --password " + pw,
+		"mongodump -u root -p " + pw + " --db app",
+		"redis-cli -a " + pw + " ping",
+		"redis-cli CONFIG SET requirepass " + pw,
+		"sshpass -p " + pw + " ssh host",
+		"curl -u admin:" + pw + " http://localhost",
+		"curl -H Authorization: Bearer " + pw + " http://localhost",
+		"curl -H X-Api-Key: " + pw + " http://localhost",
+		`curl -d {"password":"` + pw + `"} http://localhost`,
+		"sh -c PGPASSWORD=" + pw + " pg_dump app",
+		"env MYSQL_PWD=" + pw + " mysql",
+		"app --db-token --api-key " + pw,
+		"psql postgres://app:" + pw + "@db/app",
+		"redis-cli -u redis://:" + pw + "@cache",
+		"psql -c ALTER USER app PASSWORD '" + pw + "'",
+		"echo -----BEGIN PRIVATE KEY----- " + pw,
+		"echo ghp_" + strings.Repeat("a", 30) + pw,
+		"bash -c " + strings.Repeat("x", 170) + " ghp_S3c" + strings.Repeat("a", 40), // straddles the 200-byte cut
+		"xmrig -o stratum+tcp://pool:3333 --pass=" + pw,                              // the malicious-command path
+	} {
+		ev := docker.Event{Type: "container", Action: "exec_start: " + cmd, Time: time.Now().Unix()}
+		ev.Actor.Attributes = map[string]string{"name": "db"}
+		if a := EventAlert(ev, nil); a == nil || strings.Contains(a.Detail, "S3c") {
+			t.Errorf("exec alert for %q: %+v", cmd, a)
+		}
+		var c docker.ContainerJSON
+		c.Name = "/db"
+		fs, _ := ProcessRules(c, []string{"nmap " + cmd}, nil, true)
+		if len(fs) == 0 {
+			t.Errorf("no finding for nmap %q", cmd)
+		}
+		for _, f := range fs {
+			if strings.Contains(f.Evidence+f.Detail+f.Title, "S3c") {
+				t.Errorf("process finding for %q leaks: %s", cmd, f.Evidence)
+			}
+		}
+	}
+	// Ordinary commands stay readable.
+	for _, cmd := range []string{"mkdir -p /srv/app", "ssh -p 22 host", "mysql -P 3306 -h db app", "cat /run/secrets/db", "ls -la /tmp", "curl -f http://localhost:8080/health"} {
+		if got := redactCmd(cmd); got != cmd {
+			t.Errorf("redactCmd(%q) = %q", cmd, got)
+		}
+	}
+}
+
 func TestScoreBehaviour(t *testing.T) {
 	snap := &model.Snapshot{Containers: []model.ContainerView{{ID: "a", ImageID: "i"}}}
 	Score(snap)

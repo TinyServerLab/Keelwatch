@@ -74,7 +74,8 @@ func ParseAgents(s string) (map[string]string, error) {
 }
 
 // Rescore re-applies suppressions, drops findings for acknowledged alerts
-// and recomputes scores and debt on the stored snapshot.
+// and recomputes scores and debt. It replaces the stored snapshot rather than
+// editing it: API handlers still encode the old one after the lock is released.
 func Rescore(st *store.State) {
 	if st.Snapshot == nil {
 		return
@@ -93,8 +94,11 @@ func Rescore(st *store.State) {
 		_, f.Suppressed = st.Suppressed[f.ID]
 		fs = append(fs, f)
 	}
-	st.Snapshot.Findings = fs
-	scan.Score(st.Snapshot)
+	snap := *st.Snapshot
+	snap.Findings = fs
+	snap.Containers = append([]model.ContainerView(nil), snap.Containers...) // Score sorts these and sets their counts
+	scan.Score(&snap)
+	st.Snapshot = &snap
 }
 
 // Client pushes this host's state to a hub.

@@ -218,6 +218,7 @@ type ContainerJSON struct {
 		Image       string
 		Labels      map[string]string
 		Healthcheck *struct{ Test []string }
+		Shell       []string // from the image's SHELL; runs CMD-SHELL health checks
 	}
 	HostConfig struct {
 		Privileged     bool

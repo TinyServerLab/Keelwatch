@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -46,6 +47,7 @@ type Engine struct {
 	trig   chan struct{}
 	cveQ   chan cveJob
 	queued sync.Map // image id -> bool
+	sendMu sync.Mutex
 
 	hmu        sync.RWMutex
 	healthCmds map[string]string
@@ -133,7 +135,8 @@ func (e *Engine) ScanNow(ctx context.Context) {
 		return
 	}
 	snap.DurationMs = time.Since(start).Milliseconds()
-	e.commit(ctx, snap)
+	toNotify := e.commit(ctx, snap)
+	go e.sendFindings(ctx, snap, toNotify)
 	e.log.Info("scan complete", "score", snap.Score, "findings", len(snap.Findings), "containers", len(snap.Containers), "ms", snap.DurationMs)
 }
 
@@ -149,7 +152,7 @@ func (e *Engine) ScanOnce(ctx context.Context) (*model.Snapshot, error) {
 		for len(e.cveQ) > 0 {
 			j := <-e.cveQ
 			res := e.cve.Scan(ctx, j.ref, j.id)
-			_ = e.st.Update(func(s *store.State) { s.ImageScans[j.id] = res })
+			e.saveCVE(res, j.id)
 			e.queued.Delete(j.id)
 		}
 		if snap, err = e.scan(ctx); err != nil {
@@ -157,7 +160,7 @@ func (e *Engine) ScanOnce(ctx context.Context) (*model.Snapshot, error) {
 		}
 	}
 	snap.DurationMs = time.Since(start).Milliseconds()
-	e.commit(ctx, snap)
+	e.sendFindings(ctx, snap, e.commit(ctx, snap)) // wait: the CLI exits right after this
 	return snap, nil
 }
 
@@ -328,10 +331,15 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 			umu.Lock()
 			cur := updates[r.ref]
 			umu.Unlock()
-			if cur != nil && now.Sub(cur.CheckedAt) < e.cfg.RegistryTTL {
+			if cur != nil && !due(now, cur.CheckedAt, cur.FailedAt, updateFailed(cur), e.cfg.RegistryTTL) {
 				return
 			}
 			st := e.reg.Check(ctx, r.ref, imgByID[r.id].RepoDigests)
+			if updateFailed(st) && cur != nil && !updateFailed(cur) {
+				kept := *cur
+				kept.LastError, kept.FailedAt = st.Error, st.CheckedAt
+				st = &kept
+			}
 			umu.Lock()
 			updates[r.ref] = st
 			umu.Unlock()
@@ -347,7 +355,7 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 			findings = append(findings, scan.ImageScanRules(s)...)
 		}
 		if e.CVEEnabled() {
-			if s := scans[r.id]; s == nil || now.Sub(s.ScannedAt) > e.cfg.CVETTL {
+			if s := scans[r.id]; s == nil || due(now, s.ScannedAt, s.FailedAt, s.Error != "", e.cfg.CVETTL) {
 				e.enqueueCVE(r.ref, r.id)
 			}
 		}
@@ -488,8 +496,8 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 	return snap, nil
 }
 
-// commit merges first-seen/suppression state, scores, notifies and saves.
-func (e *Engine) commit(ctx context.Context, snap *model.Snapshot) {
+// commit merges first-seen/suppression state, scores and saves. It returns the findings still to be announced.
+func (e *Engine) commit(ctx context.Context, snap *model.Snapshot) []model.Finding {
 	var toNotify []model.Finding
 	_ = e.st.Update(func(s *store.State) {
 		live := map[string]bool{}
@@ -509,7 +517,6 @@ func (e *Engine) commit(ctx context.Context, snap *model.Snapshot) {
 			if !f.Suppressed && f.Severity.Rank() >= e.cfg.NotifyMinSev.Rank() && f.Rule != "runtime-alert" {
 				if _, done := s.NotifiedIDs[f.ID]; !done {
 					toNotify = append(toNotify, *f)
-					s.NotifiedIDs[f.ID] = snap.ScannedAt
 				}
 			}
 		}
@@ -530,15 +537,31 @@ func (e *Engine) commit(ctx context.Context, snap *model.Snapshot) {
 			Overdue: snap.Debt.Overdue, DebtDays: snap.Debt.DebtDays})
 		s.Snapshot = snap
 	})
-	if len(toNotify) > 0 && e.notif != nil && e.notif.Enabled() {
-		go e.sendFindings(ctx, snap, toNotify)
-	}
 	if e.cfg.AfterCommit != nil {
 		go e.cfg.AfterCommit(ctx)
 	}
+	return toNotify
 }
 
-func (e *Engine) sendFindings(ctx context.Context, snap *model.Snapshot, fs []model.Finding) {
+// sendFindings announces findings and marks them as notified once a channel
+// accepted the message; otherwise the next scan tries again.
+func (e *Engine) sendFindings(ctx context.Context, snap *model.Snapshot, pending []model.Finding) {
+	if len(pending) == 0 || e.notif == nil || !e.notif.Enabled() {
+		return
+	}
+	e.sendMu.Lock() // a slow send can overlap the next scan; don't announce the same finding twice
+	defer e.sendMu.Unlock()
+	var fs []model.Finding
+	e.st.View(func(s *store.State) {
+		for _, f := range pending {
+			if _, done := s.NotifiedIDs[f.ID]; !done {
+				fs = append(fs, f)
+			}
+		}
+	})
+	if len(fs) == 0 {
+		return
+	}
 	scan.SortFindings(fs)
 	var b strings.Builder
 	max := 8
@@ -552,7 +575,17 @@ func (e *Engine) sendFindings(ctx context.Context, snap *model.Snapshot, fs []mo
 	title := fmt.Sprintf("Keelwatch [%s]: %d new issue(s), score %d (%s)", orHost(snap.Host.Name), len(fs), snap.Score, snap.Grade)
 	if err := e.notif.Send(ctx, notify.Message{Title: title, Body: b.String(), Severity: string(fs[0].Severity), URL: e.cfg.BaseURL}); err != nil {
 		e.log.Warn("notify failed", "err", err)
+		if !errors.Is(err, notify.ErrPartial) {
+			return
+		}
 	}
+	_ = e.st.Update(func(s *store.State) {
+		for _, f := range fs {
+			if _, open := s.FirstSeen[f.ID]; open { // resolved meanwhile: announce it again if it returns
+				s.NotifiedIDs[f.ID] = snap.ScannedAt
+			}
+		}
+	})
 }
 
 // AddAlert stores a runtime alert (deduplicated) and notifies if severe.
@@ -611,6 +644,34 @@ func (e *Engine) watchEvents(ctx context.Context) {
 	}
 }
 
+// retryAfter is how soon a failed registry check or CVE scan is tried again.
+const retryAfter = time.Hour
+
+// due reports whether a cached check should run again. checked is the time of the
+// result, failed whether it is an error, failedAt the last failure since a good result.
+func due(now, checked, failedAt time.Time, failed bool, ttl time.Duration) bool {
+	retry := min(ttl, retryAfter)
+	if failed {
+		return now.Sub(checked) >= retry
+	}
+	return now.Sub(checked) >= ttl && now.Sub(failedAt) >= retry
+}
+
+// updateFailed is false for an answer that only lacks a local digest to compare with.
+func updateFailed(u *model.UpdateStatus) bool { return u.Error != "" && u.RemoteDigs == "" }
+
+// saveCVE stores a scan result. A failed scan does not replace a good one.
+func (e *Engine) saveCVE(res *model.ImageScan, id string) {
+	_ = e.st.Update(func(s *store.State) {
+		if old := s.ImageScans[id]; res.Error != "" && old != nil && old.Error == "" {
+			kept := *old // copy: snapshots share the old one
+			kept.LastError, kept.FailedAt = res.Error, res.ScannedAt
+			res = &kept
+		}
+		s.ImageScans[id] = res
+	})
+}
+
 func (e *Engine) enqueueCVE(ref, id string) {
 	if _, loaded := e.queued.LoadOrStore(id, true); loaded {
 		return
@@ -633,7 +694,7 @@ func (e *Engine) cveWorker(ctx context.Context) {
 			if res.Error != "" {
 				e.log.Warn("CVE scan failed", "image", j.ref, "err", res.Error)
 			}
-			_ = e.st.Update(func(s *store.State) { s.ImageScans[j.id] = res })
+			e.saveCVE(res, j.id)
 			e.queued.Delete(j.id)
 			if len(e.cveQ) == 0 {
 				e.Trigger()

@@ -200,6 +200,13 @@ func TestEndToEnd(t *testing.T) {
 	if !strings.Contains(r.Header.Get("Content-Security-Policy"), "script-src 'self'") {
 		t.Error("CSP missing")
 	}
+	page, _ := io.ReadAll(r.Body)
+	if !strings.Contains(string(page), `assets/app.js?v=`) || !strings.Contains(string(page), `assets/style.css?v=`) {
+		t.Error("asset URLs are not cache-busted")
+	}
+	if r, _ := c.Get(ts.URL + "/assets/app.js?v=abc"); r.StatusCode != 200 {
+		t.Errorf("versioned asset: %d", r.StatusCode)
+	}
 }
 
 func TestBasePath(t *testing.T) {
