@@ -61,3 +61,25 @@ func TestSameLineUpdate(t *testing.T) {
 		}
 	}
 }
+
+// Numbers inside the suffix (base image, build counter) change between releases.
+func TestNewestTagWithNumberedSuffix(t *testing.T) {
+	for _, c := range []struct {
+		cur  string
+		tags []string
+		want string
+	}{
+		{"16.4-alpine3.20", []string{"16.4-alpine3.21", "16.6-alpine3.21"}, "16.6-alpine3.21"},
+		{"4.0.1-ls45", []string{"4.0.9-ls9", "4.0.9-ls60", "4.0.9-ls58"}, "4.0.9-ls60"},
+		{"4.0.1.2940-ls45", []string{"4.0.9.3100-ls60"}, "4.0.9.3100-ls60"},
+		{"6.4-php8.2", []string{"6.6-php8.1", "6.6-php8.2", "6.6-php8.3"}, "6.6-php8.2"}, // same variant wins
+		{"16.4-alpine3.20", []string{"16.6-alpine3.19"}, ""},                             // never an older base
+		{"16.4-alpine3.20", []string{"16.6-bookworm", "16.6"}, ""},
+		{"16.4-alpine3.20", []string{"16.4-alpine3.21"}, ""}, // same version: not an update
+	} {
+		cur, _ := parseVersion(c.cur)
+		if got, _ := newestTag(cur, c.tags); got != c.want {
+			t.Errorf("%s of %v: got %q, want %q", c.cur, c.tags, got, c.want)
+		}
+	}
+}
