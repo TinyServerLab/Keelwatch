@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -87,20 +88,13 @@ func (c *HTTPChecker) Check(ctx context.Context, refStr string, localDigests []s
 	}
 	st.RemoteDigs = dig
 	if len(localDigests) > 0 {
-		match := false
-		for _, d := range localDigests {
-			if i := strings.Index(d, "@"); i >= 0 {
-				d = d[i+1:]
-			}
-			if d == dig {
-				match = true
-			}
-		}
-		st.DigestNew = !match
+		st.DigestNew = DigestChanged(localDigests, dig)
 	}
 	if cur, ok := parseVersion(ref.Tag); ok {
 		tags, err := c.listTags(ctx, ref, &tok)
-		if err == nil {
+		if err != nil {
+			st.Error, st.NoTags = "version list: "+err.Error(), true
+		} else {
 			if best, bump := newestTag(cur, tags); best != "" {
 				st.NewestTag, st.Bump = best, bump
 				if line, bump := sameLineTag(cur, tags); line != best {
@@ -110,6 +104,11 @@ func (c *HTTPChecker) Check(ctx context.Context, refStr string, localDigests []s
 		}
 	}
 	return st
+}
+
+// DigestChanged reports whether none of the local "name@digest" entries is the remote digest.
+func DigestChanged(local []string, remote string) bool {
+	return !slices.ContainsFunc(local, func(d string) bool { return d == remote || strings.HasSuffix(d, "@"+remote) })
 }
 
 func (c *HTTPChecker) do(ctx context.Context, method, u string, ref Ref, tok *string, accept string) (*http.Response, error) {
@@ -167,6 +166,10 @@ func (c *HTTPChecker) listTags(ctx context.Context, ref Ref, tok *string) ([]str
 		resp, err := c.do(ctx, http.MethodGet, next, ref, tok, "")
 		if err != nil {
 			return all, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			return all, fmt.Errorf("registry returned %s for the tags of %s", resp.Status, ref.Repo)
 		}
 		var body struct{ Tags []string }
 		err = json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&body)
@@ -280,7 +283,7 @@ func cmpNums(a, b []int) int {
 }
 
 var digitsRe = regexp.MustCompile(`\d+`)
-var archRe = regexp.MustCompile(`(?i)arm|amd|x86|386`)
+var archRe = regexp.MustCompile(`(?i)(^|[^a-z0-9])(arm(32|64|hf)?|aarch64|amd64|x86([_-]64)?|x64|i?386)(v\d+)?($|[^a-z0-9])`)
 
 // cmpSuffix compares suffixes that differ only in their numbers, such as
 // -alpine3.20 and -alpine3.21. ok is false for a different variant.

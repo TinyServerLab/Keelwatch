@@ -51,3 +51,20 @@ func TestHTTPCheckerTokenFlowAndPaging(t *testing.T) {
 		t.Fatal("matching digest reported as new")
 	}
 }
+
+func TestRefusedTagListIsAnError(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/tags/list") {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"errors":[{"code":"TOOMANYREQUESTS"}]}`))
+			return
+		}
+		w.Header().Set("Docker-Content-Digest", "sha256:abc")
+	}))
+	defer ts.Close()
+	c := &HTTPChecker{Client: ts.Client()}
+	st := c.Check(context.Background(), strings.TrimPrefix(ts.URL, "https://")+"/me/app:1.2.3", []string{"me/app@sha256:old"})
+	if !strings.Contains(st.Error, "429") || !st.DigestNew {
+		t.Errorf("%+v: want the error, and still the answer about a new build", st)
+	}
+}

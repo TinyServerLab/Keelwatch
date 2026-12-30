@@ -24,6 +24,10 @@ func TestEventsAfterReconnect(t *testing.T) {
 	}
 	since := make(chan string, 8)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/events" {
+			http.NotFound(w, r)
+			return
+		}
 		q := r.URL.Query().Get("since")
 		since <- q
 		switch q {

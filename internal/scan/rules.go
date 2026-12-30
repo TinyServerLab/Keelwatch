@@ -3,6 +3,7 @@ package scan
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/keelwatch/keelwatch/internal/docker"
 	"github.com/keelwatch/keelwatch/internal/model"
@@ -69,6 +70,14 @@ func composeWhere(labels map[string]string) string {
 		return fmt.Sprintf("compose service `%s` in %s", svc, f)
 	}
 	return fmt.Sprintf("compose service `%s` (project %s)", svc, labels["com.docker.compose.project"])
+}
+
+// DockerSocketMount reports whether a mount gives access to the Docker socket,
+// directly or through the folder it is in.
+func DockerSocketMount(typ, src, dst string) bool {
+	src = strings.TrimRight(src, "/")
+	return strings.HasSuffix(src, "docker.sock") || strings.HasSuffix(dst, "docker.sock") ||
+		typ == "bind" && (src == "/run" || src == "/var/run")
 }
 
 // ContainerRules evaluates configuration, credential, best-practice and
@@ -152,7 +161,7 @@ func ContainerRules(c docker.ContainerJSON, img *docker.ImageInspect) []model.Fi
 		if src == "" {
 			src = "/"
 		}
-		if strings.HasSuffix(src, "docker.sock") || strings.HasSuffix(m.Destination, "docker.sock") {
+		if DockerSocketMount(m.Type, src, m.Destination) {
 			sev := model.SevCritical
 			mode := "read-write"
 			if !m.RW {
@@ -329,7 +338,7 @@ func ContainerRules(c docker.ContainerJSON, img *docker.ImageInspect) []model.Fi
 		b.add("dead", model.CatErrors, model.SevCritical, "", "Container is dead",
 			"Docker could not remove or stop this container cleanly; this often means a storage-driver problem.",
 			"Check `journalctl -u docker` for errors, then `docker rm -f "+name+"`.", "state: dead")
-	case st.Restarting || c.RestartCount >= 5:
+	case st.Restarting || c.RestartCount >= 5 && startedRecently(st.StartedAt): // the count never drops by itself
 		b.add("restart-loop", model.CatErrors, model.SevHigh, "", "Restart loop",
 			fmt.Sprintf("The container has restarted %d times and keeps crashing.", c.RestartCount),
 			"Run `docker logs --tail 100 "+name+"` to find the crash reason (bad config, missing env, port in use).", fmt.Sprintf("restarts: %d, state: %s", c.RestartCount, st.Status))
@@ -342,11 +351,11 @@ func ContainerRules(c docker.ContainerJSON, img *docker.ImageInspect) []model.Fi
 	if st.Status == "exited" && st.ExitCode != 0 && !st.OOMKilled {
 		sev := model.SevMedium
 		detail := fmt.Sprintf("The container exited with code %d.", st.ExitCode)
-		if p := hc.RestartPolicy.Name; p == "always" || p == "unless-stopped" {
+		if hc.RestartPolicy.Name == "always" { // unless-stopped: Docker would have restarted a crash
 			sev = model.SevHigh
 			detail += " Its restart policy says it should be running."
 		}
-		if st.ExitCode == 143 || st.ExitCode == 130 {
+		if stoppedByHand[st.ExitCode] {
 			sev = model.SevInfo
 			detail = "Stopped by a signal (manual stop)."
 		}
@@ -367,6 +376,16 @@ func ContainerRules(c docker.ContainerJSON, img *docker.ImageInspect) []model.Fi
 			"The engine recorded an error for this container.", "Read the error and `journalctl -u docker`.", truncate(redactCmd(st.Error), 200))
 	}
 	return b.out
+}
+
+// stoppedByHand holds the exit codes after Ctrl+C, SIGTERM and the SIGKILL that
+// `docker stop` sends when an app does not react. Running out of memory is flagged separately.
+var stoppedByHand = map[int]bool{130: true, 137: true, 143: true}
+
+// startedRecently is true within an hour of a start: Docker retries a crashing container at least every minute.
+func startedRecently(startedAt string) bool {
+	t, err := time.Parse(time.RFC3339Nano, startedAt)
+	return err != nil || time.Since(t) < time.Hour
 }
 
 func isSocketProxy(image string) bool {

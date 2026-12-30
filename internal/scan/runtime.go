@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,9 +31,12 @@ func ProcessRules(c docker.ContainerJSON, cmds []string, baseline map[string]boo
 	name := c.DisplayName()
 	b := &fb{tt: model.TargetContainer, target: name, id: c.ID}
 	seen := map[string]bool{}
+	health := HealthCmd(c)
 	for _, cmd := range cmds {
 		exe := procName(cmd)
-		seen[exe] = true
+		if !isHealthCheck(cmd, health) {
+			seen[exe] = true
+		}
 		switch {
 		case minerRe.MatchString(cmd):
 			b.addD("proc-miner", exe, model.CatRuntime, model.SevCritical, "",
@@ -72,6 +76,23 @@ func ProcessRules(c docker.ContainerJSON, cmds []string, baseline map[string]boo
 		}
 	}
 	return b.out, seen
+}
+
+// isHealthCheck reports whether a process is the container's health check or a part of it.
+// A bare shell never is: it could be anyone's.
+func isHealthCheck(cmd, health string) bool {
+	norm := func(s string) string {
+		return strings.Join(strings.Fields(strings.NewReplacer(`"`, " ", "'", " ", ";", " ; ", "(", " ", ")", " ").Replace(s)), " ")
+	}
+	cmd, health = norm(cmd), norm(health)
+	if cmd == "" || health == "" || shells[path.Base(cmd)] {
+		return false
+	}
+	if sh, rest, ok := strings.Cut(cmd, " "); ok && shells[path.Base(sh)] { // sh -c "check", or bash /path/check.sh
+		rest = strings.TrimPrefix(rest, "-c ")
+		return rest == health || cmd == health || strings.HasSuffix(rest, "/"+health) && !strings.Contains(strings.TrimSuffix(rest, health), " ")
+	}
+	return strings.Contains(" "+health+" ", " "+cmd+" ")
 }
 
 func procName(cmd string) string {
@@ -143,7 +164,8 @@ func EventAlert(ev docker.Event, healthCmds map[string]string) *model.Alert {
 	case "oom":
 		return mk(model.SevHigh, name+" was OOM-killed", "The kernel killed the container for exceeding its memory.")
 	case "die":
-		if code := ev.Actor.Attributes["exitCode"]; code != "" && code != "0" && code != "143" && code != "130" {
+		code := ev.Actor.Attributes["exitCode"]
+		if n, err := strconv.Atoi(code); err == nil && n != 0 && !stoppedByHand[n] {
 			return mk(model.SevMedium, name+" crashed (exit "+code+")", "Container stopped unexpectedly.")
 		}
 	case "health_status":

@@ -114,8 +114,9 @@ func classifyKV(key, val string) *secretHit {
 	if val == "" {
 		return nil
 	}
+	real := varPassword.ReplaceAllString(val, "://@")
 	for _, p := range secretPatterns {
-		if p.Re.MatchString(val) {
+		if p.Re.MatchString(real) {
 			return &secretHit{Key: key, Kind: p.Name, Known: true, Redacted: Redact(val)}
 		}
 	}
@@ -161,6 +162,9 @@ var kvLineRe = regexp.MustCompile(`^\s*-?\s*["']?([A-Za-z_][A-Za-z0-9_.\-]*)["']
 // varRef is a whole value taken from a variable: compose fills in $VAR like ${VAR}.
 var varRef = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
 
+// varPassword is a URL login whose password comes from a variable, without a hard-coded default.
+var varPassword = regexp.MustCompile(`://[^:\s/@]*:\$(\w+|\{\w+(:?\?[^}]*)?\})@`)
+
 // varDefault is ${VAR:-default}; the default is hard-coded in the file.
 var varDefault = regexp.MustCompile(`^\$\{\w+:?-(.*)\}$`)
 
@@ -196,6 +200,7 @@ func scanText(content string) []struct {
 				hit = classifyKV(m[1], val)
 			}
 		} else {
+			t = varPassword.ReplaceAllString(t, "://@")
 			for _, p := range secretPatterns {
 				if p.Re.MatchString(t) {
 					hit = &secretHit{Key: "(inline)", Kind: p.Name, Known: true, Redacted: Redact(p.Re.FindString(t))}
