@@ -1,0 +1,15 @@
+# Optional: connects Keelwatch to the Docker network of your reverse proxy.
+#
+#   1. The network must exist: docker network create shared-web
+#      (or change `name:` below to the one your proxy already uses)
+#   2. Add this line to .env:
+#      COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml
+#   3. docker compose up -d, and point the proxy at http://keelwatch:8080
+services:
+  keelwatch:
+    networks: [reverseproxy]
+
+networks:
+  reverseproxy:
+    external: true
+    name: shared-web

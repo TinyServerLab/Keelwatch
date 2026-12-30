@@ -32,14 +32,14 @@ Everything rolls up into a **0–100 posture score** per host, per category and 
 ## Quick start
 
 ```bash
-git clone https://github.com/<you>/keelwatch && cd keelwatch
+git clone https://github.com/TinyServerLab/Keelwatch && cd Keelwatch
 openssl rand -base64 24 > keelwatch_password.txt
 sudo chown 65532:65532 keelwatch_password.txt && sudo chmod 400 keelwatch_password.txt
 cp .env.example .env   # per-host settings (scan interval, notifications, base path, hub/agent); git-ignored
-docker compose up -d --build
+docker compose pull keelwatch && docker compose up -d
 ```
 
-Open **http://127.0.0.1:8090** and sign in with the password in `keelwatch_password.txt`. The first scan runs immediately, and CVE results fill in over the next few minutes while Trivy downloads its database.
+Open **http://127.0.0.1:8900** (or `/keelwatch` below it, the path set in `.env.example`) and sign in with the password in `keelwatch_password.txt`. The first scan runs immediately, and CVE results fill in over the next few minutes while Trivy downloads its database.
 
 > No password file? Keelwatch generates one on first start and prints it **once** in `docker logs keelwatch`.
 
@@ -48,7 +48,7 @@ Edit the `- ./:/compose:ro` line in `docker-compose.yml` to point at the folder 
 ### Try it without touching your host
 
 ```bash
-docker run --rm -p 127.0.0.1:8090:8080 -e KEELWATCH_DEMO=1 keelwatch:local
+docker run --rm -p 127.0.0.1:8900:8080 -e KEELWATCH_DEMO=1 ghcr.io/tinyserverlab/keelwatch:0.1
 # or: go run ./cmd/keelwatch   with KEELWATCH_DEMO=1
 ```
 
@@ -82,6 +82,7 @@ All settings are environment variables. Any secret can also be given as `NAME_FI
 | `KEELWATCH_CHECK_UPDATES` | `true` | Query registries for newer images |
 | `KEELWATCH_REGISTRY_TTL` | `6h` | Cache registry results (friendly to Docker Hub limits) |
 | `KEELWATCH_TRIVY` | `trivy` | Trivy binary, or `off` |
+| `KEELWATCH_TRIVY_CACHE` | `/data/trivy-cache` | Folder for the Trivy database |
 | `KEELWATCH_CVE_TTL` | `24h` | Re-scan images for CVEs this often |
 | `KEELWATCH_COMPOSE_DIRS` | — | Comma-separated folders (mounted `:ro`) to audit for compose/.env secrets |
 | `KEELWATCH_DAEMON_JSON` | `/host/etc/docker/daemon.json` | Mounted daemon.json to audit |
@@ -108,11 +109,13 @@ A subdomain such as `keelwatch.example.com` needs no extra settings. To serve un
 
 ### Behind a reverse proxy
 
+If the proxy runs in Docker, let Keelwatch join its network: `docker-compose.proxy.yml` explains the one line to add to `.env`.
+
 Ten wrong passwords block an address for 15 minutes. Behind a proxy or Cloudflare Tunnel every visitor seems to come from the proxy's address, so a stranger's guesses would lock you out too. To count visitors separately:
 
 1. Enter a wrong password once, through the proxy. `docker compose logs keelwatch` shows `failed login` with an `ip=`.
 2. If that is your proxy's address, set it as `KEELWATCH_TRUSTED_PROXIES` and run `docker compose up -d`.
-3. Repeat. The log should now show your own address. If it shows a second proxy, such as a tunnel in front of the first, add that address too.
+3. Repeat. The log should now show your own address. If it shows a second proxy, such as a tunnel in front of the first, add that address too. If it shows the gateway of a Docker network, usually ending in `.0.1`, add it only if a proxy runs on the host itself; otherwise strangers could avoid the limit.
 
 List only proxies that add the visitor's address to `X-Forwarded-For`, because Keelwatch believes what they send. Networks are not accepted: visitors who appear to come from inside one could avoid the limit. Docker can give a container a new address when it is recreated; visitors are then counted together again until you update the setting, or give the proxy a fixed `ipv4_address`.
 
@@ -175,11 +178,10 @@ Layout: `internal/docker` (read-only Engine API client) · `internal/scan` (rule
 - Update checks work for public images. Private registries currently show "unknown".
 - Process checks are sampled each scan (default 30 min), so a short-lived process can be missed. Use Falco for continuous detection.
 - CIS coverage is the automatable subset of the Docker Benchmark. Host-level items (partitions, auditd rules) are not checked yet.
-- Single host per instance. Multi-host agents are on the roadmap.
 
 ## Roadmap
 
-Multi-host agents and fleet view · private-registry credentials · CIS host checks · scheduled PDF reports · optional local-AI explanations via Ollama · hosted edition for MSPs.
+Private-registry credentials · CIS host checks · scheduled PDF reports · optional local-AI explanations via Ollama · hosted edition for MSPs.
 
 ## License
 
