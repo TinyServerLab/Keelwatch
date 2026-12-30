@@ -407,11 +407,12 @@
   }
   function updBadge(u) {
     if (!u) return '<span class="muted small">not checked</span>';
-    if (u.error) return `<span class="muted small" title="${esc(u.error)}">unknown</span>`;
+    if (u.error && !u.digestNew) return `<span class="muted small" title="${esc(u.error)}">unknown</span>`;
     const parts = [];
     if (u.bump) parts.push(`<span class="pill ${u.bump === "patch" ? "medium" : "low"}">${esc(u.bump)} → ${esc(u.newestTag)}</span>`);
     if (u.lineBump) parts.unshift(`<span class="pill ${u.lineBump === "patch" ? "medium" : "low"}">${esc(u.lineBump)} → ${esc(u.lineTag)}</span>`);
     if (u.digestNew) parts.push('<span class="pill medium">new build</span>');
+    if (u.error) parts.push(`<span class="muted small" title="${esc(u.error)}">versions unknown</span>`);
     return (parts.join(" ") || '<span class="pill ok">current</span>') + recheckFailed(u);
   }
   function cveCell(im) {

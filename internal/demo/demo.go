@@ -331,8 +331,11 @@ func inspect(x c) map[string]any {
 // Checker returns canned registry results.
 type Checker struct{}
 
-func (Checker) Check(_ context.Context, ref string, _ []string) *model.UpdateStatus {
+func (Checker) Check(_ context.Context, ref string, local []string) *model.UpdateStatus {
 	st := &model.UpdateStatus{Ref: ref, CheckedAt: time.Now().UTC(), RemoteDigs: "sha256:" + id("remote:"+ref)}
+	if len(local) > 0 && ref != "pihole/pihole:latest" {
+		_, st.RemoteDigs, _ = strings.Cut(local[0], "@")
+	}
 	switch ref {
 	case "vaultwarden/server:1.32.0":
 		st.NewestTag, st.Bump = "1.32.5", "patch"

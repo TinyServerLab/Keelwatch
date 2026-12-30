@@ -13,7 +13,7 @@ import (
 func UpdateRules(ref, imageID string, st *model.UpdateStatus, created time.Time, now time.Time) []model.Finding {
 	b := &fb{tt: model.TargetImage, target: ref, id: imageID}
 	fix := "Pull and recreate: `docker compose pull && docker compose up -d`. Read the release notes first for minor/major bumps."
-	if st != nil && st.Error == "" {
+	if st != nil && (st.Error == "" || st.NoTags) {
 		if st.DigestNew {
 			b.add("digest-stale", model.CatOutdated, model.SevMedium, "",
 				"Newer build published for this tag",

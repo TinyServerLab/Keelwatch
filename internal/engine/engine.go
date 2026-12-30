@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -53,7 +54,8 @@ type Engine struct {
 	retry      *time.Timer
 	hmu        sync.RWMutex
 	healthCmds map[string]string
-	lastAlert  map[string]time.Time
+	lastAlert  map[string]*alertWindow
+	lastSeen   map[string]inspected // container ID -> last readable inspect
 }
 
 type cveJob struct{ ref, id string }
@@ -72,7 +74,7 @@ func New(cfg Config, dc *docker.Client, reg registry.Checker, cve scan.CVEScanne
 		cfg.NotifyMinSev = model.SevHigh
 	}
 	return &Engine{cfg: cfg, dc: dc, reg: reg, cve: cve, st: st, notif: n, log: log, now: func() time.Time { return time.Now().UTC() },
-		trig: make(chan struct{}, 1), cveQ: make(chan cveJob, 256), healthCmds: map[string]string{}, lastAlert: map[string]time.Time{}, retryEvery: time.Minute}
+		trig: make(chan struct{}, 1), cveQ: make(chan cveJob, 256), healthCmds: map[string]string{}, lastAlert: map[string]*alertWindow{}, retryEvery: time.Minute}
 }
 
 // SetAfterCommit installs the post-scan hook (agent mode). Call before Run.
@@ -200,7 +202,7 @@ func (e *Engine) ScanOnce(ctx context.Context) (*model.Snapshot, error) {
 	if e.CVEEnabled() {
 		for len(e.cveQ) > 0 {
 			j := <-e.cveQ
-			res := e.cve.Scan(ctx, j.ref, j.id)
+			res := e.scanImage(ctx, j)
 			e.saveCVE(res, j.id)
 			e.queued.Delete(j.id)
 		}
@@ -247,9 +249,9 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list containers: %w", err)
 	}
-	images, err := e.dc.Images(ctx)
-	if err != nil {
-		snap.Errors = append(snap.Errors, "list images: "+err.Error())
+	images, imagesErr := e.dc.Images(ctx)
+	if imagesErr != nil {
+		snap.Errors = append(snap.Errors, "list images: "+imagesErr.Error())
 	}
 
 	// Inspect containers and the images they use.
@@ -283,15 +285,21 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 		if err != nil {
 			if !docker.Gone(err) {
 				warn("inspect container "+list[i].ID, err)
+				// shortcut: kept in memory only, so not across a restart of Keelwatch.
+				if ins[i] = e.lastSeen[list[i].ID]; ins[i].c.ID != "" {
+					ins[i].c.State.Status, ins[i].c.State.Running = list[i].State, list[i].State == "running"
+				}
 			}
 			return
 		}
 		ins[i] = inspected{c: c, img: getImg(c.Image)}
 	})
 	var all []inspected
+	e.lastSeen = map[string]inspected{}
 	for _, x := range ins {
 		if x.c.ID != "" {
 			all = append(all, x)
+			e.lastSeen[x.c.ID] = x
 		}
 	}
 
@@ -302,12 +310,10 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 	health := map[string]string{}
 	for _, x := range all {
 		findings = append(findings, scan.ContainerRules(x.c, x.img)...)
-		if hc := scan.HealthCmd(x.c); hc != "" {
-			health[x.c.DisplayName()] = hc
-		}
+		health[x.c.DisplayName()] = scan.HealthCmd(x.c)
 	}
 	e.hmu.Lock()
-	e.healthCmds = health
+	e.healthCmds = maps.Clone(health) // events change it while this scan goes on
 	e.hmu.Unlock()
 
 	// Runtime: processes + resources of running containers.
@@ -319,7 +325,16 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 	}
 	rts := make([]rt, len(all))
 	var baselines map[string]store.Baseline
+	lastProcs := map[string][]model.Finding{} // container ID -> process findings of the last scan
 	e.st.View(func(s *store.State) {
+		if s.Snapshot != nil {
+			for _, f := range s.Snapshot.Findings {
+				if strings.HasPrefix(f.Rule, "proc-") {
+					f.Suppressed = false // commit decides again
+					lastProcs[f.TargetID] = append(lastProcs[f.TargetID], f)
+				}
+			}
+		}
 		baselines = map[string]store.Baseline{}
 		for k, v := range s.Baselines {
 			cp := store.Baseline{Image: v.Image, Scans: v.Scans, Processes: map[string]bool{}}
@@ -346,6 +361,7 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 			rts[i].f, rts[i].seen = append(rts[i].f, f...), seen
 		} else if !docker.Gone(err) {
 			warn("processes of "+name, err)
+			rts[i].f = append(rts[i].f, lastProcs[c.ID]...)
 		}
 		if s, err := e.dc.Stats(ctx, c.ID); err == nil {
 			rts[i].cpu, rts[i].mem = s.CPUPercent(), s.MemPercent()
@@ -394,9 +410,12 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 				return
 			}
 			st := e.reg.Check(ctx, r.ref, imgByID[r.id].RepoDigests)
-			if updateFailed(st) && cur != nil && !updateFailed(cur) {
+			if updateFailed(st) && cur != nil && cur.RemoteDigs != "" && !(st.NoTags && cur.NoTags) { // keep what is still known
 				kept := *cur
 				kept.LastError, kept.FailedAt = st.Error, st.CheckedAt
+				if st.NoTags {
+					kept.RemoteDigs = st.RemoteDigs
+				}
 				st = &kept
 			}
 			umu.Lock()
@@ -404,12 +423,22 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 			umu.Unlock()
 		})
 	}
+	// The registry's answer is cached per tag; whether it is news depends on the local image.
+	updateOf := func(ref string, local []string) *model.UpdateStatus {
+		u := updates[ref]
+		if u == nil || u.RemoteDigs == "" || len(local) == 0 {
+			return u
+		}
+		cp := *u
+		cp.DigestNew = registry.DigestChanged(local, u.RemoteDigs)
+		return &cp
+	}
 	for _, r := range refs {
 		var created time.Time
 		if im, ok := imgByID[r.id]; ok {
 			created = time.Unix(im.Created, 0).UTC()
 		}
-		findings = append(findings, scan.UpdateRules(r.ref, r.id, updates[r.ref], created, now)...)
+		findings = append(findings, scan.UpdateRules(r.ref, r.id, updateOf(r.ref, imgByID[r.id].RepoDigests), created, now)...)
 		if s := scans[r.id]; s != nil {
 			findings = append(findings, scan.ImageScanRules(s)...)
 			if msg := s.Error + s.LastError; msg != "" { // only one of them is set
@@ -449,9 +478,7 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 		}
 		sort.Strings(v.Networks)
 		for _, m := range c.Mounts {
-			if strings.HasSuffix(m.Source, "docker.sock") || strings.HasSuffix(m.Destination, "docker.sock") {
-				v.DockerSocket = true
-			}
+			v.DockerSocket = v.DockerSocket || scan.DockerSocketMount(m.Type, m.Source, m.Destination)
 		}
 		snap.Containers = append(snap.Containers, v)
 	}
@@ -479,7 +506,7 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 		}
 		iv.Dangling = len(im.RepoTags) == 0 || im.RepoTags[0] == "<none>:<none>"
 		if iv.Ref != "" {
-			iv.Update = updates[iv.Ref]
+			iv.Update = updateOf(iv.Ref, im.RepoDigests)
 		}
 		iv.Scan = scans[im.ID]
 		if ii := imgCache[im.ID]; ii != nil {
@@ -505,9 +532,24 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 
 	// Persist caches and baselines.
 	err = e.st.Update(func(s *store.State) {
-		for k, v := range updates {
-			s.Updates[k] = v
+		s.Updates = map[string]*model.UpdateStatus{} // only images still in use
+		for _, r := range refs {
+			if u := updates[r.ref]; u != nil {
+				s.Updates[r.ref] = u
+			}
 		}
+		if imagesErr == nil {
+			inUse := map[string]bool{} // an image can be in use without being listed
+			for _, r := range refs {
+				inUse[r.id] = true
+			}
+			maps.DeleteFunc(s.ImageScans, func(id string, _ *model.ImageScan) bool { _, ok := imgByID[id]; return !ok && !inUse[id] })
+		}
+		// A container is often recreated under the same name, so its baseline is kept for a month.
+		maps.DeleteFunc(s.Baselines, func(name string, b *store.Baseline) bool {
+			_, ok := health[name]
+			return !ok && now.Sub(b.LastScan) > 30*24*time.Hour
+		})
 		for i, x := range all {
 			if rts[i].seen == nil {
 				continue
@@ -636,18 +678,32 @@ func (e *Engine) sendFindings(ctx context.Context, snap *model.Snapshot, pending
 	})
 }
 
-// AddAlert stores a runtime alert (deduplicated) and notifies if severe.
+// alertWindow covers ten minutes of alerts with the same container and title.
+type alertWindow struct {
+	start time.Time
+	seen  map[string]bool // details already stored
+}
+
+// AddAlert stores a runtime alert and notifies if severe. Exact repeats within
+// ten minutes are dropped, and only the first of a kind is announced.
 func (e *Engine) AddAlert(ctx context.Context, a model.Alert) {
 	key := a.Container + "|" + a.Title
 	e.hmu.Lock()
-	if t, ok := e.lastAlert[key]; ok && time.Since(t) < 10*time.Minute {
+	maps.DeleteFunc(e.lastAlert, func(_ string, w *alertWindow) bool { return time.Since(w.start) >= 10*time.Minute })
+	w := e.lastAlert[key]
+	first := w == nil
+	if first {
+		w = &alertWindow{time.Now(), map[string]bool{}}
+		e.lastAlert[key] = w
+	}
+	if w.seen[a.Detail] || len(w.seen) >= 20 { // a noisy source must not push out other alerts
 		e.hmu.Unlock()
 		return
 	}
-	e.lastAlert[key] = time.Now()
+	w.seen[a.Detail] = true
 	e.hmu.Unlock()
 	_ = e.st.Update(func(s *store.State) { s.Alerts = append(s.Alerts, a) })
-	if a.Severity.Rank() >= e.cfg.NotifyMinSev.Rank() && e.notif != nil && e.notif.Enabled() {
+	if first && a.Severity.Rank() >= e.cfg.NotifyMinSev.Rank() && e.notif != nil && e.notif.Enabled() {
 		go func() {
 			msg := notify.Message{Title: "Keelwatch runtime alert: " + a.Title, Body: a.Detail + "\nContainer: " + a.Container + "\nSource: " + a.Source,
 				Severity: string(a.Severity), URL: e.cfg.BaseURL}
@@ -656,6 +712,27 @@ func (e *Engine) AddAlert(ctx context.Context, a model.Alert) {
 			}
 		}()
 	}
+}
+
+// healthCmd returns a container's health-check command, asking Docker if no scan has seen it yet.
+func (e *Engine) healthCmd(ctx context.Context, name, id string) string {
+	e.hmu.RLock()
+	hc, known := e.healthCmds[name]
+	e.hmu.RUnlock()
+	if known {
+		return hc
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second) // other events are waiting
+	defer cancel()
+	c, err := e.dc.InspectContainer(ctx, id)
+	if err != nil {
+		return ""
+	}
+	hc = scan.HealthCmd(c)
+	e.hmu.Lock()
+	e.healthCmds[name] = hc
+	e.hmu.Unlock()
+	return hc
 }
 
 func (e *Engine) watchEvents(ctx context.Context) {
@@ -687,13 +764,20 @@ func (e *Engine) watchEvents(ctx context.Context) {
 			}
 			last = max(last, ev.TimeNano)
 			backoff = time.Second
-			e.hmu.RLock()
-			hc := e.healthCmds
-			e.hmu.RUnlock()
-			if a := scan.EventAlert(ev, hc); a != nil {
+			act, _, _ := strings.Cut(ev.Action, ":")
+			name := ev.Actor.Attributes["name"]
+			health := map[string]string{}
+			switch act {
+			case "exec_start":
+				health[name] = e.healthCmd(ctx, name, ev.Actor.ID)
+			case "create": // the name may have had another health check before
+				e.hmu.Lock()
+				delete(e.healthCmds, name)
+				e.hmu.Unlock()
+			}
+			if a := scan.EventAlert(ev, health); a != nil {
 				e.AddAlert(ctx, *a)
 			}
-			act, _, _ := strings.Cut(ev.Action, ":")
 			switch act {
 			case "start", "die", "destroy", "oom", "health_status", "create":
 				e.Trigger()
@@ -737,13 +821,15 @@ const retryAfter = time.Hour
 func due(now, checked, failedAt time.Time, failed bool, ttl time.Duration) bool {
 	retry := min(ttl, retryAfter)
 	if failed {
-		return now.Sub(checked) >= retry
+		return now.Sub(checked) >= retry && now.Sub(failedAt) >= retry
 	}
 	return now.Sub(checked) >= ttl && now.Sub(failedAt) >= retry
 }
 
 // updateFailed is false for an answer that only lacks a local digest to compare with.
-func updateFailed(u *model.UpdateStatus) bool { return u.Error != "" && u.RemoteDigs == "" }
+func updateFailed(u *model.UpdateStatus) bool {
+	return u.Error != "" && (u.RemoteDigs == "" || u.NoTags)
+}
 
 // saveCVE stores a scan result. A failed scan does not replace a good one.
 func (e *Engine) saveCVE(res *model.ImageScan, id string) {
@@ -755,6 +841,18 @@ func (e *Engine) saveCVE(res *model.ImageScan, id string) {
 		}
 		s.ImageScans[id] = res
 	})
+}
+
+// scanImage scans the image that is running. After a pull its tag can already
+// belong to a newer image, and then only the ID still finds it.
+func (e *Engine) scanImage(ctx context.Context, j cveJob) *model.ImageScan {
+	target := j.ref
+	if im, err := e.dc.InspectImage(ctx, j.ref); err == nil && im.ID != j.id || docker.Gone(err) {
+		target = j.id
+	}
+	res := e.cve.Scan(ctx, target, j.id)
+	res.Ref = j.ref
+	return res
 }
 
 func (e *Engine) enqueueCVE(ref, id string) {
@@ -775,7 +873,7 @@ func (e *Engine) cveWorker(ctx context.Context) {
 			return
 		case j := <-e.cveQ:
 			e.log.Info("CVE scan", "image", j.ref)
-			res := e.cve.Scan(ctx, j.ref, j.id)
+			res := e.scanImage(ctx, j)
 			if res.Error != "" {
 				e.log.Warn("CVE scan failed", "image", j.ref, "err", res.Error)
 			}

@@ -57,8 +57,14 @@ func ComposeRules(dirs []string) []model.Finding {
 				return nil
 			}
 			fb := &fb{tt: model.TargetFile, target: p}
+			same := map[string]int{}
 			for _, h := range scanText(string(b)) {
-				disc := h.Hit.Key + ":" + strconv.Itoa(h.Line)
+				// Named after the masked value, not the line: moving it keeps an accepted finding
+				// accepted, and a new secret never inherits that.
+				disc := h.Hit.Key + ":" + h.Hit.Redacted
+				if same[disc]++; same[disc] > 1 {
+					disc += ":" + strconv.Itoa(same[disc])
+				}
 				ev := p + ":" + strconv.Itoa(h.Line) + "  " + h.Hit.Key + "=" + h.Hit.Redacted
 				switch {
 				case compose && (h.Hit.Known || h.Hit.Weak):

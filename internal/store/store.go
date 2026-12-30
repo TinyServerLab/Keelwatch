@@ -3,11 +3,12 @@
 package store
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
@@ -30,6 +31,7 @@ type State struct {
 	Updates     map[string]*model.UpdateStatus `json:"updates"`    // image ref -> status
 	ImageScans  map[string]*model.ImageScan    `json:"imageScans"` // image id -> CVE scan
 	AuthSecret  string                         `json:"authSecret,omitempty"`
+	SignedOut   map[string]int64               `json:"signedOut,omitempty"` // session ID -> when its cookie expires anyway
 	PassHash    string                         `json:"passHash,omitempty"`
 	PassSalt    string                         `json:"passSalt,omitempty"`
 	CreatedAt   time.Time                      `json:"createdAt"`
@@ -134,7 +136,16 @@ func (s *Store) Update(fn func(*State)) error {
 		s.st.History = s.st.History[len(s.st.History)-maxHistory:]
 	}
 	if len(s.st.Alerts) > maxAlerts {
-		sort.Slice(s.st.Alerts, func(i, j int) bool { return s.st.Alerts[i].Time.After(s.st.Alerts[j].Time) })
+		// Keep open alerts before acknowledged ones, then the most severe, then the newest.
+		slices.SortFunc(s.st.Alerts, func(a, b model.Alert) int {
+			if a.Acked != b.Acked {
+				if a.Acked {
+					return 1
+				}
+				return -1
+			}
+			return cmp.Or(b.Severity.Rank()-a.Severity.Rank(), b.Time.Compare(a.Time))
+		})
 		s.st.Alerts = s.st.Alerts[:maxAlerts]
 	}
 	return s.saveLocked()

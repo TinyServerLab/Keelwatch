@@ -30,3 +30,21 @@ func TestExitCode(t *testing.T) {
 		}
 	}
 }
+
+func TestParseProxies(t *testing.T) {
+	got, err := parseProxies(" 172.18.0.5, ::ffff:10.0.0.2 ,::1,")
+	if err != nil || len(got) != 3 || got[1].String() != "10.0.0.2" || got[2].String() != "::1" {
+		t.Errorf("%v %v", got, err)
+	}
+	for _, v := range []string{"shared-web", "172.18.0.0/16"} { // in a network, visitors could pose as proxies
+		if _, err := parseProxies(v); err == nil {
+			t.Errorf("%s was accepted", v)
+		}
+	}
+}
+
+func TestFailOnTypoIsAnError(t *testing.T) {
+	if code := cliScan([]string{"--fail-on", "crit"}); code != 2 {
+		t.Errorf("exit %d for an unknown severity, want 2", code)
+	}
+}

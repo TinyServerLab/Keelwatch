@@ -18,6 +18,7 @@ import (
 	"github.com/keelwatch/keelwatch/internal/docker"
 	"github.com/keelwatch/keelwatch/internal/engine"
 	"github.com/keelwatch/keelwatch/internal/hub"
+	"github.com/keelwatch/keelwatch/internal/model"
 	"github.com/keelwatch/keelwatch/internal/notify"
 	"github.com/keelwatch/keelwatch/internal/store"
 )
@@ -407,5 +408,28 @@ func TestAgentHub(t *testing.T) {
 	}
 	if err := agent.Push(ctx, ast); err != nil {
 		t.Errorf("restored agent refused: %v", err)
+	}
+}
+
+// The dashboard reads these lists without checking for null.
+func TestEmptyListsAreNotNull(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := store.Open(dir)
+	_ = st.Update(func(s *store.State) {
+		s.Snapshot = &model.Snapshot{}
+		s.ImageScans["i"] = &model.ImageScan{}
+	})
+	srv, err := New(Options{AuthDisabled: true}, engine.New(engine.Config{}, nil, nil, nil, st, nil, slog.New(slog.NewTextHandler(io.Discard, nil))), st, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, lists := range map[string][]string{"/api/images/i/cves": {"cves"}, "/api/state": {"containers", "findings", "images", "networks"}} {
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		for _, l := range lists {
+			if !strings.Contains(w.Body.String(), `"`+l+`":[]`) {
+				t.Errorf("%s: %s is not an empty list in %.300s", path, l, w.Body)
+			}
+		}
 	}
 }

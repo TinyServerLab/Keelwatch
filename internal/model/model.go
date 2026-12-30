@@ -172,6 +172,7 @@ type UpdateStatus struct {
 	LineTag    string    `json:"lineTag,omitempty"` // newest update on the version line in use, when NewestTag is further away
 	LineBump   string    `json:"lineBump,omitempty"`
 	RemoteDigs string    `json:"remoteDigest,omitempty"`
+	NoTags     bool      `json:"noTags,omitempty"` // Error is about the version list; DigestNew is still valid
 	// Set when a later check failed and this older result was kept.
 	LastError string    `json:"lastError,omitempty"`
 	FailedAt  time.Time `json:"failedAt,omitzero"`

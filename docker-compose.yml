@@ -3,8 +3,8 @@
 #   1. openssl rand -base64 24 > keelwatch_password.txt
 #      sudo chown 65532:65532 keelwatch_password.txt && sudo chmod 400 keelwatch_password.txt
 #      (Keelwatch runs as the unprivileged user 65532, so it must own the file)
-#   2. cp .env.example .env   (edit per host), then: docker compose up -d --build
-#   3. open http://127.0.0.1:8090  (log in with the password from step 1)
+#   2. cp .env.example .env   (edit per host), then: docker compose pull keelwatch && docker compose up -d
+#   3. open http://127.0.0.1:8900  (log in with the password from step 1)
 #
 # Keelwatch never touches the Docker socket directly. A read-only socket
 # proxy (POST=0) sits in between on an internal network.
@@ -46,7 +46,7 @@ services:
 
   keelwatch:
     build: .
-    image: ghcr.io/tinyserverlab/keelwatch:0.1.10 # GHCR tags have no "v"; a wrong tag silently falls back to a local "dev" build
+    image: ghcr.io/tinyserverlab/keelwatch:0.1.11 # GHCR tags have no "v"; a wrong tag silently falls back to a local "dev" build
     container_name: keelwatch
     restart: unless-stopped
     depends_on: [socket-proxy]
@@ -72,7 +72,7 @@ services:
       # - /etc/docker/daemon.json:/host/etc/docker/daemon.json:ro
       # Change to where your stacks live (e.g. /srv/pi5-lab/stacks):
       - ./:/compose:ro
-    networks: [socket, egress, reverseproxy]
+    networks: [socket, egress]   # reverse proxy in Docker: see docker-compose.proxy.yml
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -85,9 +85,6 @@ networks:
   socket:
     internal: true   # the proxy is unreachable from anywhere else
   egress: {}         # registry update checks + Trivy DB downloads
-  reverseproxy:
-    external: true
-    name: shared-web
 
 volumes:
   keelwatch-data:

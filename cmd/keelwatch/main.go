@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -32,7 +33,7 @@ import (
 	"github.com/keelwatch/keelwatch/internal/store"
 )
 
-var version = "0.1.1"
+var version = "dev"
 
 var basePathRe = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)+$`)
 
@@ -90,7 +91,7 @@ func main() {
 			fmt.Println("keelwatch", version)
 			return
 		case "help", "--help", "-h":
-			fmt.Println("usage: keelwatch [serve|scan [--json] [--fail-on critical|high]|healthcheck|version]")
+			fmt.Println("usage: keelwatch [serve|scan [--json] [--fail-on critical|high|medium|low]|healthcheck|version]")
 			return
 		case "serve":
 		default:
@@ -189,6 +190,22 @@ func build(ctx context.Context, log *slog.Logger) (*setup, error) {
 	return &setup{eng: eng, st: st, notif: n, cfg: cfg, demo: demoMode, trivy: trivyBin, dockerH: dockerHost, dataDir: dataDir}, nil
 }
 
+// parseProxies reads a comma-separated list of addresses.
+func parseProxies(v string) ([]netip.Addr, error) {
+	var out []netip.Addr
+	for _, s := range strings.Split(v, ",") {
+		if s = strings.TrimSpace(s); s == "" {
+			continue
+		}
+		a, err := netip.ParseAddr(s)
+		if err != nil {
+			return nil, fmt.Errorf("KEELWATCH_TRUSTED_PROXIES: %q is not a single address such as 172.18.0.5", s)
+		}
+		out = append(out, a.Unmap())
+	}
+	return out, nil
+}
+
 func serve(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -201,6 +218,10 @@ func serve(log *slog.Logger) error {
 	basePath := strings.TrimRight(env("KEELWATCH_BASE_PATH", ""), "/")
 	if basePath != "" && !basePathRe.MatchString(basePath) {
 		return fmt.Errorf("KEELWATCH_BASE_PATH %q must look like /keelwatch (letters, digits, - _ . ~ only)", basePath)
+	}
+	proxies, err := parseProxies(env("KEELWATCH_TRUSTED_PROXIES", ""))
+	if err != nil {
+		return err
 	}
 	agents, err := hub.ParseAgents(secret("KEELWATCH_AGENT_TOKENS"))
 	if err != nil {
@@ -232,7 +253,7 @@ func serve(log *slog.Logger) error {
 	}
 	srv, err := server.New(server.Options{
 		Version: version, Password: secret("KEELWATCH_PASSWORD"), AuthDisabled: !boolEnv("KEELWATCH_AUTH", true) && !s.demo,
-		FalcoToken: falcoTok, Demo: s.demo, BasePath: basePath, Agents: agents, DataDir: s.dataDir,
+		FalcoToken: falcoTok, Demo: s.demo, BasePath: basePath, Proxies: proxies, Agents: agents, DataDir: s.dataDir,
 		Settings: map[string]any{
 			"Remote agents":         agentNames,
 			"Pushing to hub":        hubURL,
@@ -280,8 +301,12 @@ func healthcheck() int {
 func cliScan(args []string) int {
 	fs := flag.NewFlagSet("scan", flag.ExitOnError)
 	asJSON := fs.Bool("json", false, "print the full report as JSON")
-	failOn := fs.String("fail-on", "", "exit 3 if a finding at this severity or above exists, 4 if the scan was incomplete (critical|high|medium)")
+	failOn := fs.String("fail-on", "", "exit 3 if a finding at this severity or above exists, 4 if the scan was incomplete (critical|high|medium|low)")
 	_ = fs.Parse(args)
+	if *failOn != "" && model.Severity(strings.ToLower(*failOn)).Rank() == 0 {
+		fmt.Fprintf(os.Stderr, "error: --fail-on %q is not one of critical, high, medium, low\n", *failOn)
+		return 2
+	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

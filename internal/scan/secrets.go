@@ -161,6 +161,9 @@ var kvLineRe = regexp.MustCompile(`^\s*-?\s*["']?([A-Za-z_][A-Za-z0-9_.\-]*)["']
 // varRef is a whole value taken from a variable: compose fills in $VAR like ${VAR}.
 var varRef = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
 
+// varPassword is a URL login whose password comes from a variable, without a hard-coded default.
+var varPassword = regexp.MustCompile(`://[^:\s/@]*:\$(\w+|\{\w+(:?\?[^}]*)?\})@`)
+
 // varDefault is ${VAR:-default}; the default is hard-coded in the file.
 var varDefault = regexp.MustCompile(`^\$\{\w+:?-(.*)\}$`)
 
@@ -193,9 +196,10 @@ func scanText(content string) []struct {
 			case m[1] == "secrets" && strings.HasPrefix(val, "["): // names of Docker secrets, the recommended setup
 			case varRef.MatchString(val):
 			default:
-				hit = classifyKV(m[1], val)
+				hit = classifyKV(m[1], varPassword.ReplaceAllString(val, "://@"))
 			}
 		} else {
+			t = varPassword.ReplaceAllString(t, "://@")
 			for _, p := range secretPatterns {
 				if p.Re.MatchString(t) {
 					hit = &secretHit{Key: "(inline)", Kind: p.Name, Known: true, Redacted: Redact(p.Re.FindString(t))}
