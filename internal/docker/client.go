@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
@@ -260,10 +261,55 @@ type ContainerJSON struct {
 	}
 	NetworkSettings struct {
 		Networks map[string]struct{ IPAddress string }
+		Ports    map[string][]struct { // what is really open while the container runs
+			HostIP   string `json:"HostIp"`
+			HostPort string
+		}
 	}
 }
 
 func (c ContainerJSON) DisplayName() string { return strings.TrimPrefix(c.Name, "/") }
+
+// PublishedPort is one container port reachable through the host.
+type PublishedPort struct {
+	Port     string // "80/tcp"
+	HostIP   string
+	HostPort string // "" when Docker picks one and the container is stopped
+	Random   bool   // Docker picks the host port, so it changes between starts
+}
+
+// PublishedPorts lists fixed ports, plus the ones Docker picked itself
+// (`docker run -P`, or `ports:` without a host port).
+func (c ContainerJSON) PublishedPorts() []PublishedPort {
+	var out []PublishedPort
+	fixed := map[string]bool{}
+	for port, bs := range c.HostConfig.PortBindings {
+		for _, b := range bs {
+			if b.HostPort == "" && len(c.NetworkSettings.Ports[port]) > 0 {
+				continue // listed below with its real host port
+			}
+			fixed[port] = true
+			out = append(out, PublishedPort{port, orAll(b.HostIP), b.HostPort, b.HostPort == ""})
+		}
+	}
+	for port, bs := range c.NetworkSettings.Ports {
+		for i, b := range bs {
+			if fixed[port] || i > 0 && b.HostIP == "::" { // the IPv6 twin of 0.0.0.0
+				continue
+			}
+			out = append(out, PublishedPort{port, orAll(b.HostIP), b.HostPort, true})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Port+out[i].HostPort < out[j].Port+out[j].HostPort })
+	return out
+}
+
+func orAll(ip string) string {
+	if ip == "" {
+		return "0.0.0.0"
+	}
+	return ip
+}
 
 type ImageSummary struct {
 	ID          string `json:"Id"`

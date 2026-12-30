@@ -397,18 +397,20 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 		if c.State.Health != nil {
 			v.Health = c.State.Health.Status
 		}
-		for port, bs := range c.HostConfig.PortBindings {
-			for _, b := range bs {
-				ip := b.HostIP
-				if ip == "" {
-					ip = "0.0.0.0"
+		net := c // `network_mode: service:x` means x's networks and ports
+		if owner, ok := strings.CutPrefix(c.HostConfig.NetworkMode, "container:"); ok {
+			for _, o := range all {
+				if o.c.ID == owner || o.c.DisplayName() == owner {
+					net, v.NetworkOf = o.c, o.c.DisplayName()
 				}
-				v.Ports = append(v.Ports, ip+":"+b.HostPort+"→"+port)
 			}
 		}
+		for _, p := range net.PublishedPorts() {
+			v.Ports = append(v.Ports, p.HostIP+":"+p.HostPort+"→"+p.Port)
+		}
 		sort.Strings(v.Ports)
-		v.NetworkMode = c.HostConfig.NetworkMode
-		for n := range c.NetworkSettings.Networks {
+		v.NetworkMode = net.HostConfig.NetworkMode
+		for n := range net.NetworkSettings.Networks {
 			v.Networks = append(v.Networks, n)
 		}
 		sort.Strings(v.Networks)

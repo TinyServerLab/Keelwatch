@@ -198,14 +198,17 @@ func ContainerRules(c docker.ContainerJSON, img *docker.ImageInspect) []model.Fi
 			}
 		}
 	}
-	for port, binds := range hc.PortBindings {
-		for _, bd := range binds {
-			if bd.HostIP == "" || bd.HostIP == "0.0.0.0" || bd.HostIP == "::" {
-				b.addD("exposed-port", port+bd.HostPort, model.CatConfig, model.SevMedium, "5.14",
-					"Port "+bd.HostPort+" published on all interfaces",
-					"Published ports bypass UFW/firewalld rules because Docker writes its own iptables rules. Anyone on the network (or internet, on a VPS) can reach "+port+".",
-					"Bind to localhost and use a reverse proxy or tunnel: `ports: [\"127.0.0.1:"+bd.HostPort+":"+strings.Split(port, "/")[0]+"\"]`.", "0.0.0.0:"+bd.HostPort+" → "+port)
+	for _, p := range c.PublishedPorts() {
+		if p.HostIP == "0.0.0.0" || p.HostIP == "::" {
+			disc, host, num := p.Port+p.HostPort, p.HostPort, strings.Split(p.Port, "/")[0]
+			title := "Port " + host + " published on all interfaces"
+			if p.Random { // the host port changes; keep the finding's ID
+				disc, host = p.Port, num
+				title = "Port " + num + " published on a random host port on all interfaces"
 			}
+			b.addD("exposed-port", disc, model.CatConfig, model.SevMedium, "5.14", title,
+				"Published ports bypass UFW/firewalld rules because Docker writes its own iptables rules. Anyone on the network (or internet, on a VPS) can reach "+p.Port+".",
+				"Bind to localhost and use a reverse proxy or tunnel: `ports: [\"127.0.0.1:"+host+":"+num+"\"]`.", "0.0.0.0:"+p.HostPort+" → "+p.Port)
 		}
 	}
 

@@ -194,6 +194,7 @@ type ContainerView struct {
 	Labels   map[string]string `json:"-"`
 	// Connectivity map
 	NetworkMode  string   `json:"networkMode,omitempty"`
+	NetworkOf    string   `json:"networkOf,omitempty"` // container whose network (mode, networks, ports) this one shares
 	Networks     []string `json:"networks"`
 	DockerSocket bool     `json:"dockerSocket,omitempty"` // mounts docker.sock (root-equivalent host access)
 }
