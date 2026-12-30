@@ -198,7 +198,7 @@
       <thead><tr><th>Score</th><th>Host</th><th>Issues <span class="muted">C·H·M·L</span></th><th>Overdue</th><th class="hide-sm">Last scan</th><th><span class="muted small">Remove</span></th></tr></thead>
       <tbody>${H.map((h) => `<tr class="clickable" data-host="${esc(h.id)}"${h.id === ui.host ? ' aria-current="true" style="background:color-mix(in srgb, var(--accent) 10%, transparent)"' : ""}>
         <td>${h.reported ? `<span class="score-badge" style="background:color-mix(in srgb, ${scoreColor(h.score)} 18%, transparent);color:${scoreColor(h.score)}">${h.score}</span>` : '<span class="muted">—</span>'}</td>
-        <td><b>${esc(h.name)}</b>${h.remote ? ' <span class="pill info">agent</span>' : ""}${h.stale ? ' <span class="pill high" title="${h.remote ? "No report for more than two scan intervals" : "Scans are failing"}">stale</span>' : ""}</td>
+        <td><b>${esc(h.name)}</b>${h.remote ? ' <span class="pill info">agent</span>' : ""}${h.stale ? ` <span class="pill high" title="${h.remote ? "No report for more than two scan intervals" : "Scans are failing"}">stale</span>` : ""}</td>
         <td>${counts(h.counts)}</td>
         <td class="${h.debt && h.debt.overdue ? "c-critical" : "muted"}">${h.debt ? h.debt.overdue : 0}</td>
         <td class="hide-sm small">${h.reported ? ago(h.scannedAt) : "waiting"}</td>
@@ -317,7 +317,7 @@
   const internalNet = (m, n) => !!(m.info.get(n) || {}).internal;
   function netInsights(m) {
     const out = [];
-    const pub = m.cs.filter((c) => c.x.pub.length);
+    const pub = m.cs.filter((c) => c.x.pub.length && !c.networkOf); // one line per real exposure
     if (pub.length) out.push(["high", `${pub.length} container${pub.length > 1 ? "s are" : " is"} reachable from the network: ${pub.map((c) => `${c.name} (${c.x.pub.map((p) => p.split("→")[0]).join(", ")})`).join(", ")}. Docker-published ports bypass UFW; bind to 127.0.0.1 and go through a reverse proxy.`]);
     pub.filter((c) => c.nets.some((n) => internalNet(m, n))).forEach((c) => {
       const nets = c.nets.filter((n) => internalNet(m, n));
@@ -458,7 +458,7 @@
     view.innerHTML = `
       ${rtFindings.length ? `<div class="card"><h2>Live process findings</h2>${rtFindings.map(findingHTML).join("")}</div>` : ""}
       <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h2 style="margin:0">Alerts (${open} open)</h2>${open ? '<button class="btn small" id="ackall">Acknowledge all</button>' : ""}</div>
-      <div class="list" style="margin-top:8px">${alerts.length ? alerts.slice(0, 300).map((a) => `
+      <div class="list" style="margin-top:8px">${alerts.length ? alerts.filter((a, i) => !a.acked || i < 300).map((a) => `
         <div class="row" style="${a.acked ? "opacity:.55" : ""}">${pill(a.severity, a.severity === "critical" && !a.acked)}
           <div class="t"><b>${esc(a.title)}</b><span>${esc(a.detail)}</span><span> · ${esc(a.source)} · ${new Date(a.time).toLocaleString()}</span></div>
           ${a.acked ? '<span class="muted small">acked</span>' : `<button class="btn small" data-ack="${esc(a.id)}">Ack</button>`}</div>`).join("")
