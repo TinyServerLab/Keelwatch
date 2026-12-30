@@ -32,11 +32,13 @@ func TestExitCode(t *testing.T) {
 }
 
 func TestParseProxies(t *testing.T) {
-	got, err := parseProxies(" 172.18.0.0/16, 10.0.0.2 ,::1,")
-	if err != nil || len(got) != 3 || got[1].String() != "10.0.0.2/32" || got[2].String() != "::1/128" {
+	got, err := parseProxies(" 172.18.0.5, ::ffff:10.0.0.2 ,::1,")
+	if err != nil || len(got) != 3 || got[1].String() != "10.0.0.2" || got[2].String() != "::1" {
 		t.Errorf("%v %v", got, err)
 	}
-	if _, err := parseProxies("shared-web"); err == nil {
-		t.Error("a name was accepted")
+	for _, v := range []string{"shared-web", "172.18.0.0/16"} { // in a network, visitors could pose as proxies
+		if _, err := parseProxies(v); err == nil {
+			t.Errorf("%s was accepted", v)
+		}
 	}
 }

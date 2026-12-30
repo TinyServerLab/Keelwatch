@@ -75,7 +75,7 @@ All settings are environment variables. Any secret can also be given as `NAME_FI
 | `DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker API (use `tcp://socket-proxy:2375` with the proxy) |
 | `KEELWATCH_PASSWORD` | generated | Admin password |
 | `KEELWATCH_AUTH` | `on` | `off` only behind an authenticating proxy (e.g. Cloudflare Access) |
-| `KEELWATCH_TRUSTED_PROXIES` | — | Address or network of your reverse proxy, e.g. `172.18.0.0/16` (see [Behind a reverse proxy](#behind-a-reverse-proxy)) |
+| `KEELWATCH_TRUSTED_PROXIES` | — | Address of your reverse proxy, e.g. `172.18.0.5`; separate several with commas (see [Behind a reverse proxy](#behind-a-reverse-proxy)) |
 | `KEELWATCH_ADDR` | `:8080` | Listen address |
 | `KEELWATCH_DATA` | `/data` | State file + Trivy cache |
 | `KEELWATCH_SCAN_INTERVAL` | `30m` | Full scan interval (container start/stop/OOM events also trigger a rescan) |
@@ -108,7 +108,13 @@ A subdomain such as `keelwatch.example.com` needs no extra settings. To serve un
 
 ### Behind a reverse proxy
 
-Ten wrong passwords block an address for 15 minutes. Behind a proxy or Cloudflare Tunnel every visitor seems to come from the proxy's address, so a stranger's guesses would lock you out too. Set `KEELWATCH_TRUSTED_PROXIES` to count visitors separately: try a wrong password once and use the `ip=` that `docker compose logs keelwatch` shows, or the proxy's Docker network. List only proxies, because Keelwatch believes the `X-Forwarded-For` address they send. The proxy must add the visitor's address to that header.
+Ten wrong passwords block an address for 15 minutes. Behind a proxy or Cloudflare Tunnel every visitor seems to come from the proxy's address, so a stranger's guesses would lock you out too. To count visitors separately:
+
+1. Enter a wrong password once, through the proxy. `docker compose logs keelwatch` shows `failed login` with an `ip=`.
+2. If that is your proxy's address, set it as `KEELWATCH_TRUSTED_PROXIES` and run `docker compose up -d`.
+3. Repeat. The log should now show your own address. If it shows a second proxy, such as a tunnel in front of the first, add that address too.
+
+List only proxies that add the visitor's address to `X-Forwarded-For`, because Keelwatch believes what they send. Networks are not accepted: visitors who appear to come from inside one could avoid the limit. Docker can give a container a new address when it is recreated; visitors are then counted together again until you update the setting, or give the proxy a fixed `ipv4_address`.
 
 ### Multiple hosts
 

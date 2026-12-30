@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/pbkdf2"
 	"crypto/rand"
@@ -22,7 +23,8 @@ import (
 )
 
 const (
-	cookieName = "kw_session"
+	cookieName = "kw_sid"
+	oldCookie  = "kw_session" // up to 0.1.10, always for the whole host name
 	sessionTTL = 7 * 24 * time.Hour
 	pbkdfIter  = 210_000
 )
@@ -34,7 +36,7 @@ type auth struct {
 	salt     []byte
 	st       *store.Store
 	path     string // cookie path
-	proxies  []netip.Prefix
+	proxies  []netip.Addr
 	hashing  chan struct{}
 	mu       sync.Mutex
 	tries    map[string][]time.Time
@@ -104,10 +106,8 @@ func (a *auth) setCookie(w http.ResponseWriter, r *http.Request, value string, m
 	c := http.Cookie{Name: cookieName, Value: value, Path: a.path, MaxAge: maxAge,
 		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: isHTTPS(r)}
 	http.SetCookie(w, &c)
-	if a.path != "/" { // versions up to 0.1.10 always used "/"
-		c.Path, c.Value, c.MaxAge = "/", "", -1
-		http.SetCookie(w, &c)
-	}
+	c.Name, c.Path, c.Value, c.MaxAge = oldCookie, "/", "", -1
+	http.SetCookie(w, &c)
 }
 
 // issue starts a session. The cookie is "expiry.id.signature".
@@ -158,8 +158,12 @@ func (a *auth) revoke(r *http.Request) error {
 }
 
 // check hashes at most two passwords at a time, to leave the CPU usable.
-func (a *auth) check(pw string) bool {
-	a.hashing <- struct{}{}
+func (a *auth) check(ctx context.Context, pw string) bool {
+	select {
+	case a.hashing <- struct{}{}:
+	case <-ctx.Done(): // the sender has gone
+		return false
+	}
 	defer func() { <-a.hashing }()
 	return subtle.ConstantTimeCompare(derive(pw, a.salt), a.hash) == 1
 }
@@ -215,7 +219,7 @@ func (a *auth) clientIP(r *http.Request) string {
 }
 
 func (a *auth) isProxy(ip netip.Addr) bool {
-	return slices.ContainsFunc(a.proxies, func(p netip.Prefix) bool { return p.Contains(ip) })
+	return slices.Contains(a.proxies, ip)
 }
 
 func isHTTPS(r *http.Request) bool {

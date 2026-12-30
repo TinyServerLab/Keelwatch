@@ -190,21 +190,18 @@ func build(ctx context.Context, log *slog.Logger) (*setup, error) {
 	return &setup{eng: eng, st: st, notif: n, cfg: cfg, demo: demoMode, trivy: trivyBin, dockerH: dockerHost, dataDir: dataDir}, nil
 }
 
-// parseProxies reads a comma-separated list of addresses and networks.
-func parseProxies(v string) ([]netip.Prefix, error) {
-	var out []netip.Prefix
+// parseProxies reads a comma-separated list of addresses.
+func parseProxies(v string) ([]netip.Addr, error) {
+	var out []netip.Addr
 	for _, s := range strings.Split(v, ",") {
 		if s = strings.TrimSpace(s); s == "" {
 			continue
 		}
-		p, err := netip.ParsePrefix(s)
-		if a, e := netip.ParseAddr(s); e == nil {
-			p, err = a.Prefix(a.BitLen())
-		}
+		a, err := netip.ParseAddr(s)
 		if err != nil {
-			return nil, fmt.Errorf("KEELWATCH_TRUSTED_PROXIES: %q is not an address or network such as 172.18.0.0/16", s)
+			return nil, fmt.Errorf("KEELWATCH_TRUSTED_PROXIES: %q is not a single address such as 172.18.0.5", s)
 		}
-		out = append(out, p)
+		out = append(out, a.Unmap())
 	}
 	return out, nil
 }

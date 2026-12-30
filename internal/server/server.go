@@ -40,7 +40,7 @@ type Options struct {
 	BasePath     string            // e.g. "/keelwatch" when served under a sub-path
 	Agents       map[string]string // remote host name -> agent token (hub mode)
 	DataDir      string            // remote host state lives in DataDir/hosts/<name>
-	Proxies      []netip.Prefix    // reverse proxies whose X-Forwarded-For is believed
+	Proxies      []netip.Addr      // reverse proxies whose X-Forwarded-For is believed
 }
 
 type Server struct {
@@ -216,7 +216,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusTooManyRequests, "too many attempts, try again in 15 minutes")
 		return
 	}
-	if !s.auth.check(body.Password) {
+	if !s.auth.check(r.Context(), body.Password) {
 		s.log.Warn("failed login", "ip", ip)
 		time.Sleep(400 * time.Millisecond)
 		writeErr(w, http.StatusUnauthorized, "wrong password")
@@ -228,11 +228,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	s.auth.setCookie(w, r, "", -1)
 	if err := s.auth.revoke(r); err != nil {
-		writeErr(w, http.StatusInternalServerError, "could not sign out: "+err.Error())
+		s.log.Error("sign-out could not be saved", "err", err)
+		writeErr(w, http.StatusInternalServerError, "signed out in this browser, but it could not be saved (see the log)")
 		return
 	}
-	s.auth.setCookie(w, r, "", -1)
 	writeJSON(w, map[string]bool{"ok": true})
 }
 

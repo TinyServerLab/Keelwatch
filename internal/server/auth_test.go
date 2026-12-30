@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -79,7 +80,7 @@ func TestParallelGuessesAreLimited(t *testing.T) {
 }
 
 func TestVisitorsBehindAProxyAreCountedSeparately(t *testing.T) {
-	proxies := []netip.Prefix{netip.MustParsePrefix("172.18.0.0/16")}
+	proxies := []netip.Addr{netip.MustParseAddr("172.18.0.5"), netip.MustParseAddr("172.18.0.2")}
 	a := &auth{proxies: proxies}
 	for _, tc := range []struct {
 		name, peer, forwarded, want string
@@ -87,6 +88,7 @@ func TestVisitorsBehindAProxyAreCountedSeparately(t *testing.T) {
 		{"behind the proxy", "172.18.0.5", "203.0.113.9", "203.0.113.9"},
 		{"through two proxies", "172.18.0.5", "203.0.113.9, 172.18.0.2", "203.0.113.9"},
 		{"invented address in front", "172.18.0.5", "198.51.100.7, 203.0.113.9", "203.0.113.9"},
+		{"visitor seen as the Docker gateway", "172.18.0.5", "198.51.100.7, 172.18.0.1", "172.18.0.1"},
 		{"not a known proxy", "192.0.2.1", "203.0.113.9", "192.0.2.1"},
 		{"IPv6 network", "172.18.0.5", "2001:db8::1", "2001:db8::/64"},
 		{"no address given", "172.18.0.5", "", "172.18.0.5"},
@@ -118,11 +120,11 @@ func TestSessionCookie(t *testing.T) {
 			switch {
 			case c.MaxAge > 0:
 				session = c
-			case c.Path == "/": // left by versions up to 0.1.10
+			case c.Name == "kw_session" && c.Path == "/": // left by versions up to 0.1.10
 				oldGone = true
 			}
 		}
-		if session == nil || session.Path != "/keelwatch" || !oldGone {
+		if session == nil || session.Name == "kw_session" || session.Path != "/keelwatch" || !oldGone {
 			t.Fatalf("session cookie %v, old cookie removed: %v", session, oldGone)
 		}
 		return session
@@ -150,5 +152,16 @@ func TestSessionCookie(t *testing.T) {
 	}
 	if c := loginServer(t, t.TempDir(), Options{}); call(c, "POST", "/api/login", right, "192.0.2.1", "").Cookies()[0].Path != "/" {
 		t.Error("without a base path the cookie must cover the whole site")
+	}
+}
+
+// A guess whose sender has gone must not keep the admin waiting.
+func TestAbandonedGuessIsNotHashed(t *testing.T) {
+	a := &auth{hashing: make(chan struct{}, 1)}
+	a.hashing <- struct{}{} // busy
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if a.check(ctx, "x") {
+		t.Error("accepted")
 	}
 }
