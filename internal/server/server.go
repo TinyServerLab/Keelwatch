@@ -265,6 +265,10 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		}
 		if st.Snapshot != nil {
 			cp := *st.Snapshot
+			// Empty lists, not null: the dashboard reads them without checking.
+			cp.Containers = append([]model.ContainerView{}, cp.Containers...)
+			cp.Findings = append([]model.Finding{}, cp.Findings...)
+			cp.Networks = append([]model.NetworkView{}, cp.Networks...)
 			cp.Images = make([]model.ImageView, len(st.Snapshot.Images))
 			for i, im := range st.Snapshot.Images {
 				if im.Scan != nil {
@@ -328,7 +332,7 @@ func (s *Server) imageCVEs(w http.ResponseWriter, r *http.Request) {
 	hs.View(func(st *store.State) {
 		if sc, ok := st.ImageScans[id]; ok {
 			cp := *sc
-			cp.CVEs = append([]model.CVE(nil), sc.CVEs...)
+			cp.CVEs = append([]model.CVE{}, sc.CVEs...)
 			res = &cp
 		}
 	})
