@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -73,12 +74,17 @@ func HostRules(info docker.Info, ver docker.Version, bridge *docker.Network, df 
 					"Remove the tcp:// host or set `tlsverify: true` with tlscacert/tlscert/tlskey.", h)
 			}
 		}
-		if len(dj.InsecureRegs) > 0 {
-			b.add("insecure-registry", model.CatConfig, model.SevMedium, "2.5",
-				"Insecure registries allowed",
-				"Images from these registries are pulled over plain HTTP and can be tampered with in transit.",
-				"Remove `insecure-registries` and give the registry a TLS certificate.", strings.Join(dj.InsecureRegs, ", "))
-		}
+	} else {
+		b.add("daemon-json-not-read", model.CatConfig, model.SevInfo, "",
+			"daemon.json was not checked",
+			"Keelwatch could not read the Docker daemon's settings file, so default log rotation, daemon-wide `no-new-privileges` and TCP listeners set there are not checked.",
+			"If the host has /etc/docker/daemon.json, uncomment its line under `volumes:` in Keelwatch's compose file. If it has none, suppress this note.", "")
+	}
+	if regs := insecureRegistries(info, dj); len(regs) > 0 {
+		b.add("insecure-registry", model.CatConfig, model.SevMedium, "2.5",
+			"Insecure registries allowed",
+			"Images from these registries are pulled over plain HTTP and can be tampered with in transit.",
+			"Remove `insecure-registries` and give the registry a TLS certificate.", strings.Join(regs, ", "))
 	}
 	if !strings.Contains(secOpts, "name=userns") {
 		b.add("no-userns", model.CatPractices, model.SevMedium, "2.10",
@@ -112,7 +118,7 @@ func HostRules(info docker.Info, ver docker.Version, bridge *docker.Network, df 
 				"Set `\"icc\": false` in daemon.json and give each compose stack its own network.", "")
 		}
 	}
-	if info.LoggingDriver == "json-file" && (dj == nil || dj.LogOpts["max-size"] == "") {
+	if info.LoggingDriver == "json-file" && dj != nil && dj.LogOpts["max-size"] == "" {
 		b.add("daemon-log-rotation", model.CatPractices, model.SevMedium, "",
 			"No default log rotation",
 			"Every container without its own logging options can fill the disk.",
@@ -164,6 +170,26 @@ func HostRules(info docker.Info, ver docker.Version, bridge *docker.Network, df 
 	}
 	_ = ver
 	return b.out
+}
+
+// insecureRegistries combines the engine's own list (localhost is always on it) with daemon.json.
+func insecureRegistries(info docker.Info, dj *DaemonJSON) []string {
+	var regs []string
+	for _, cidr := range info.RegistryConfig.InsecureRegistryCIDRs {
+		if cidr != "127.0.0.0/8" && cidr != "::1/128" {
+			regs = append(regs, cidr)
+		}
+	}
+	for name, ix := range info.RegistryConfig.IndexConfigs {
+		if !ix.Secure {
+			regs = append(regs, name)
+		}
+	}
+	if dj != nil {
+		regs = append(regs, dj.InsecureRegs...)
+	}
+	slices.Sort(regs)
+	return slices.Compact(regs)
 }
 
 func majorOf(v string) int {

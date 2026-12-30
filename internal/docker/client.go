@@ -171,6 +171,10 @@ type Info struct {
 	ContainersRunning  int
 	Images             int
 	Warnings           []string
+	RegistryConfig     struct {
+		InsecureRegistryCIDRs []string
+		IndexConfigs          map[string]struct{ Secure bool }
+	}
 }
 
 type Version struct {
