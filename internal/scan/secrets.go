@@ -29,7 +29,7 @@ var secretPatterns = []secretPattern{
 	{"Private key", regexp.MustCompile(`-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY`)},
 	{"JSON Web Token", regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}`)},
 	{"Database URL with password", regexp.MustCompile(`\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?)://[^:\s/@]+:[^@\s]{3,}@`)},
-	{"URL with password", regexp.MustCompile(`\bhttps?://[^:\s/@]+:[^$@\s/][^@\s/]{2,}@`)},
+	{"URL with password", regexp.MustCompile(`\bhttps?://[^:\s/@?#]+:[^$@\s/?#][^@\s/?#]{2,}@`)},
 }
 
 var secretNameRe = regexp.MustCompile(`(?i)(pass(word|wd)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|auth[_-]?key|client[_-]?secret|encryption[_-]?key|jwt|(^|[_-])key$)`)
@@ -97,6 +97,9 @@ func redactCmd(cmd string) string {
 // passwordName matches names that hold a password and nothing else, so even a very short value counts.
 var passwordName = regexp.MustCompile(`(?i)((password|passwd|pwd)|(^|[_-])pass)$`)
 
+// notPassword matches short settings: a YAML null or empty value, y/n, a duration.
+var notPassword = regexp.MustCompile(`(?i)^(~|\{\}|\[\]|y|n|\d+[smhdw])$`)
+
 type secretHit struct {
 	Key      string
 	Kind     string // pattern name, "plaintext secret" or "weak default"
@@ -130,7 +133,7 @@ func classifyKV(key, val string) *secretHit {
 		return &secretHit{Key: key, Kind: "weak default credential", Weak: true, Redacted: Redact(val)}
 	}
 	if len(val) < 6 {
-		if passwordName.MatchString(key) {
+		if passwordName.MatchString(key) && !notPassword.MatchString(val) {
 			return &secretHit{Key: key, Kind: "very short password", Weak: true, Redacted: Redact(val)}
 		}
 		return nil
@@ -161,6 +164,8 @@ var varRef = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
 // varDefault is ${VAR:-default}; the default is hard-coded in the file.
 var varDefault = regexp.MustCompile(`^\$\{\w+:?-(.*)\}$`)
 
+var filePath = regexp.MustCompile(`^/[\w./-]+\.[a-z]{2,5}$`)
+
 // scanText checks a compose/.env file line by line.
 func scanText(content string) []struct {
 	Line int
@@ -180,6 +185,9 @@ func scanText(content string) []struct {
 			val := strings.Trim(m[2], `"'`)
 			if d := varDefault.FindStringSubmatch(val); d != nil {
 				val = d[1]
+				if filePath.MatchString(val) {
+					continue
+				}
 			}
 			switch {
 			case m[1] == "secrets" && strings.HasPrefix(val, "["): // names of Docker secrets, the recommended setup
