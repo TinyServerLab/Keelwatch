@@ -30,6 +30,7 @@ type State struct {
 	Updates     map[string]*model.UpdateStatus `json:"updates"`    // image ref -> status
 	ImageScans  map[string]*model.ImageScan    `json:"imageScans"` // image id -> CVE scan
 	AuthSecret  string                         `json:"authSecret,omitempty"`
+	SignedOut   map[string]int64               `json:"signedOut,omitempty"` // session ID -> when its cookie expires anyway
 	PassHash    string                         `json:"passHash,omitempty"`
 	PassSalt    string                         `json:"passSalt,omitempty"`
 	CreatedAt   time.Time                      `json:"createdAt"`

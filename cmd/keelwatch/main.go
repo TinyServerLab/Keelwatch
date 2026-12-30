@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -189,6 +190,25 @@ func build(ctx context.Context, log *slog.Logger) (*setup, error) {
 	return &setup{eng: eng, st: st, notif: n, cfg: cfg, demo: demoMode, trivy: trivyBin, dockerH: dockerHost, dataDir: dataDir}, nil
 }
 
+// parseProxies reads a comma-separated list of addresses and networks.
+func parseProxies(v string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, s := range strings.Split(v, ",") {
+		if s = strings.TrimSpace(s); s == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(s)
+		if a, e := netip.ParseAddr(s); e == nil {
+			p, err = a.Prefix(a.BitLen())
+		}
+		if err != nil {
+			return nil, fmt.Errorf("KEELWATCH_TRUSTED_PROXIES: %q is not an address or network such as 172.18.0.0/16", s)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
 func serve(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -201,6 +221,10 @@ func serve(log *slog.Logger) error {
 	basePath := strings.TrimRight(env("KEELWATCH_BASE_PATH", ""), "/")
 	if basePath != "" && !basePathRe.MatchString(basePath) {
 		return fmt.Errorf("KEELWATCH_BASE_PATH %q must look like /keelwatch (letters, digits, - _ . ~ only)", basePath)
+	}
+	proxies, err := parseProxies(env("KEELWATCH_TRUSTED_PROXIES", ""))
+	if err != nil {
+		return err
 	}
 	agents, err := hub.ParseAgents(secret("KEELWATCH_AGENT_TOKENS"))
 	if err != nil {
@@ -232,7 +256,7 @@ func serve(log *slog.Logger) error {
 	}
 	srv, err := server.New(server.Options{
 		Version: version, Password: secret("KEELWATCH_PASSWORD"), AuthDisabled: !boolEnv("KEELWATCH_AUTH", true) && !s.demo,
-		FalcoToken: falcoTok, Demo: s.demo, BasePath: basePath, Agents: agents, DataDir: s.dataDir,
+		FalcoToken: falcoTok, Demo: s.demo, BasePath: basePath, Proxies: proxies, Agents: agents, DataDir: s.dataDir,
 		Settings: map[string]any{
 			"Remote agents":         agentNames,
 			"Pushing to hub":        hubURL,

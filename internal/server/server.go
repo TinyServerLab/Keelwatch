@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -39,6 +40,7 @@ type Options struct {
 	BasePath     string            // e.g. "/keelwatch" when served under a sub-path
 	Agents       map[string]string // remote host name -> agent token (hub mode)
 	DataDir      string            // remote host state lives in DataDir/hosts/<name>
+	Proxies      []netip.Prefix    // reverse proxies whose X-Forwarded-For is believed
 }
 
 type Server struct {
@@ -55,6 +57,10 @@ func New(opt Options, eng *engine.Engine, st *store.Store, n *notify.Notifier, l
 	a, generated, err := initAuth(st, opt.Password, opt.AuthDisabled)
 	if err != nil {
 		return nil, err
+	}
+	a.proxies = opt.Proxies
+	if base := strings.TrimRight(opt.BasePath, "/"); base != "" {
+		a.path = base
 	}
 	if generated != "" {
 		log.Warn("no KEELWATCH_PASSWORD set; generated an admin password (shown once, set KEELWATCH_PASSWORD to choose your own)", "password", generated)
@@ -200,29 +206,33 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
-	if !s.auth.allow(ip, false) {
-		writeErr(w, http.StatusTooManyRequests, "too many attempts, try again in 15 minutes")
-		return
-	}
 	var body struct{ Password string }
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "bad request")
 		return
 	}
+	ip := s.auth.clientIP(r)
+	if !s.auth.attempt(ip) {
+		writeErr(w, http.StatusTooManyRequests, "too many attempts, try again in 15 minutes")
+		return
+	}
 	if !s.auth.check(body.Password) {
-		s.auth.allow(ip, true)
 		s.log.Warn("failed login", "ip", ip)
 		time.Sleep(400 * time.Millisecond)
 		writeErr(w, http.StatusUnauthorized, "wrong password")
 		return
 	}
+	s.auth.succeeded(ip)
 	s.auth.issue(w, r)
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	if err := s.auth.revoke(r); err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not sign out: "+err.Error())
+		return
+	}
+	s.auth.setCookie(w, r, "", -1)
 	writeJSON(w, map[string]bool{"ok": true})
 }
 

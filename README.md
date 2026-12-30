@@ -64,7 +64,7 @@ Keelwatch is a security tool with read access to your Docker API. It's designed 
 - **No third-party Go dependencies.** Standard library only, so there is no transitive supply chain to compromise.
 - **Secrets never stored or shown.** Leaked values are redacted before they reach the database, API or notifications. Keelwatch's own secrets support `*_FILE` (Docker secrets).
 - **Pinned scanner.** Trivy is pinned by version in the Dockerfile (pin by digest for production). CI builds signed multi-arch images with SBOM and provenance.
-- **Web hardening.** PBKDF2-SHA256 password hashing, HMAC-signed `HttpOnly` + `SameSite=Strict` session cookie, CSRF header on every state change, login rate limiting, strict CSP. Bind to `127.0.0.1` and publish through Cloudflare Tunnel / a reverse proxy.
+- **Web hardening.** PBKDF2-SHA256 password hashing, HMAC-signed `HttpOnly` + `SameSite=Strict` session cookie, CSRF header on every state change, login rate limiting, sign-out that ends the session on the server, strict CSP. Bind to `127.0.0.1` and publish through Cloudflare Tunnel / a reverse proxy.
 
 ## Configuration
 
@@ -75,6 +75,7 @@ All settings are environment variables. Any secret can also be given as `NAME_FI
 | `DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker API (use `tcp://socket-proxy:2375` with the proxy) |
 | `KEELWATCH_PASSWORD` | generated | Admin password |
 | `KEELWATCH_AUTH` | `on` | `off` only behind an authenticating proxy (e.g. Cloudflare Access) |
+| `KEELWATCH_TRUSTED_PROXIES` | — | Address or network of your reverse proxy, e.g. `172.18.0.0/16` (see [Behind a reverse proxy](#behind-a-reverse-proxy)) |
 | `KEELWATCH_ADDR` | `:8080` | Listen address |
 | `KEELWATCH_DATA` | `/data` | State file + Trivy cache |
 | `KEELWATCH_SCAN_INTERVAL` | `30m` | Full scan interval (container start/stop/OOM events also trigger a rescan) |
@@ -104,6 +105,10 @@ You can also set the ntfy, Discord, Slack, Telegram and webhook channels under *
 ### Serving under a sub-path
 
 A subdomain such as `keelwatch.example.com` needs no extra settings. To serve under a path instead, e.g. `https://apps.example.com/keelwatch`, set `KEELWATCH_BASE_PATH=/keelwatch`. It works whether your reverse proxy keeps the `/keelwatch` prefix or strips it.
+
+### Behind a reverse proxy
+
+Ten wrong passwords block an address for 15 minutes. Behind a proxy or Cloudflare Tunnel every visitor seems to come from the proxy's address, so a stranger's guesses would lock you out too. Set `KEELWATCH_TRUSTED_PROXIES` to count visitors separately: try a wrong password once and use the `ip=` that `docker compose logs keelwatch` shows, or the proxy's Docker network. List only proxies, because Keelwatch believes the `X-Forwarded-For` address they send. The proxy must add the visitor's address to that header.
 
 ### Multiple hosts
 
