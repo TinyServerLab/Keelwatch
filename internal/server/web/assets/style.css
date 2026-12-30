@@ -183,7 +183,7 @@ dialog::backdrop { background: rgb(0 0 0 / .55); }
   .side { position: fixed; bottom: 0; top: auto; left: 0; right: 0; height: auto; flex-direction: row; justify-content: space-around; padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); border-right: 0; border-top: 1px solid var(--line); z-index: 5; }
   .side .brand, .side-foot { display: none; }
   .side a { flex-direction: column; gap: 2px; font-size: 10px; padding: 6px 4px; position: relative; }
-  .side a em { position: absolute; top: 0; left: 50%; margin-left: 8px; }
+  .side a em { position: absolute; top: 0; left: 50%; margin-left: 8px; z-index: 1; pointer-events: none; }
   main { padding: 16px 16px 90px; }
   .grid-2, .grid-hero { grid-template-columns: 1fr; }
   .cats { grid-template-columns: 1fr 1fr; }
