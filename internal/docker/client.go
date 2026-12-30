@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -66,9 +67,22 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("docker GET %s: %s: %s", path, resp.Status, strings.TrimSpace(string(b)))
+		return &statusError{resp.StatusCode, fmt.Sprintf("docker GET %s: %s: %s", path, resp.Status, strings.TrimSpace(string(b)))}
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+type statusError struct {
+	code int
+	msg  string
+}
+
+func (e *statusError) Error() string { return e.msg }
+
+// Gone reports whether a container was removed or stopped before it could be read.
+func Gone(err error) bool {
+	var se *statusError
+	return errors.As(err, &se) && (se.code == http.StatusNotFound || se.code == http.StatusConflict)
 }
 
 func (c *Client) Info(ctx context.Context) (Info, error) {
@@ -291,16 +305,20 @@ func (c ContainerJSON) PublishedPorts() []PublishedPort {
 	fixed := map[string]bool{}
 	for port, bs := range c.HostConfig.PortBindings {
 		for _, b := range bs {
-			if b.HostPort == "" && len(c.NetworkSettings.Ports[port]) > 0 {
+			if (b.HostPort == "" || strings.Contains(b.HostPort, "-")) && len(c.NetworkSettings.Ports[port]) > 0 {
 				continue // listed below with its real host port
 			}
-			fixed[port] = true
+			fixed[port+" "+b.HostPort] = true
 			out = append(out, PublishedPort{port, orAll(b.HostIP), b.HostPort, b.HostPort == ""})
 		}
 	}
 	for port, bs := range c.NetworkSettings.Ports {
-		for i, b := range bs {
-			if fixed[port] || i > 0 && b.HostIP == "::" { // the IPv6 twin of 0.0.0.0
+		all := map[string]bool{}
+		for _, b := range bs {
+			all[b.HostPort] = all[b.HostPort] || b.HostIP == "0.0.0.0"
+		}
+		for _, b := range bs {
+			if fixed[port+" "+b.HostPort] || b.HostIP == "::" && all[b.HostPort] { // the IPv6 twin of 0.0.0.0
 				continue
 			}
 			out = append(out, PublishedPort{port, orAll(b.HostIP), b.HostPort, true})

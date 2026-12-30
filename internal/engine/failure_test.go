@@ -30,9 +30,7 @@ func TestLostDocker(t *testing.T) {
 	good := e.dc
 	step := func(when string, wantOK bool, wantSent int32) {
 		t.Helper()
-		if ok := e.ScanNow(context.Background()); ok != wantOK {
-			t.Errorf("%s: scan ok=%v", when, ok)
-		}
+		e.ScanNow(context.Background())
 		st.View(func(s *store.State) {
 			if (s.ScanFailure == nil) != wantOK {
 				t.Errorf("%s: failure recorded as %+v", when, s.ScanFailure)
@@ -64,4 +62,32 @@ func TestLostDocker(t *testing.T) {
 			t.Error("shutdown recorded as a failure")
 		}
 	})
+}
+
+// Whoever started the failed scan, another one follows without waiting for the next interval.
+func TestFailedScanIsRetried(t *testing.T) {
+	e, _, _ := fakeDocker(t, Config{}, &fakeSource{now: time.Now().UTC()}, nil, nil)
+	e.retryEvery = 10 * time.Millisecond
+	for i := range 2 {
+		e.ScanNow(context.Background())
+		select {
+		case <-e.trig:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no retry after failure %d", i+1)
+		}
+	}
+}
+
+// A container that cannot be read is missing from the report; a removed one is not a problem.
+func TestUnreadableContainerIsReported(t *testing.T) {
+	e, _, _ := fakeDocker(t, Config{}, &fakeSource{now: time.Now().UTC()}, nil, map[string]string{
+		"/info": `{"Name":"pi"}`, "/containers/json": `[{"Id":"gone"},{"Id":"bad"}]`, "/containers/bad/json": `{broken`})
+	snap, err := e.ScanOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(snap.Errors, "\n")
+	if !strings.Contains(got, "inspect container bad") || strings.Contains(got, "inspect container gone") {
+		t.Errorf("warnings: %s", got)
+	}
 }

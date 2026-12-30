@@ -49,6 +49,8 @@ type Engine struct {
 	queued sync.Map // image id -> bool
 	sendMu sync.Mutex
 
+	retryEvery time.Duration
+	retry      *time.Timer
 	hmu        sync.RWMutex
 	healthCmds map[string]string
 	lastAlert  map[string]time.Time
@@ -70,7 +72,7 @@ func New(cfg Config, dc *docker.Client, reg registry.Checker, cve scan.CVEScanne
 		cfg.NotifyMinSev = model.SevHigh
 	}
 	return &Engine{cfg: cfg, dc: dc, reg: reg, cve: cve, st: st, notif: n, log: log, now: func() time.Time { return time.Now().UTC() },
-		trig: make(chan struct{}, 1), cveQ: make(chan cveJob, 256), healthCmds: map[string]string{}, lastAlert: map[string]time.Time{}}
+		trig: make(chan struct{}, 1), cveQ: make(chan cveJob, 256), healthCmds: map[string]string{}, lastAlert: map[string]time.Time{}, retryEvery: time.Minute}
 }
 
 // SetAfterCommit installs the post-scan hook (agent mode). Call before Run.
@@ -98,14 +100,7 @@ func (e *Engine) Run(ctx context.Context) {
 	if e.CVEEnabled() {
 		go e.cveWorker(ctx)
 	}
-	var retry <-chan time.Time
-	scanNow := func() {
-		retry = nil
-		if !e.ScanNow(ctx) {
-			retry = time.After(time.Minute)
-		}
-	}
-	scanNow()
+	e.ScanNow(ctx)
 	t := time.NewTicker(e.cfg.ScanInterval)
 	defer t.Stop()
 	for {
@@ -113,9 +108,7 @@ func (e *Engine) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			scanNow()
-		case <-retry:
-			scanNow()
+			e.ScanNow(ctx)
 		case <-e.trig:
 			// debounce bursts of events (compose up starts many containers)
 			select {
@@ -123,17 +116,17 @@ func (e *Engine) Run(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			}
-			scanNow()
+			e.ScanNow(ctx)
 		}
 	}
 }
 
-// ScanNow scans unless a scan is already running. It returns false if the scan failed.
-func (e *Engine) ScanNow(ctx context.Context) bool {
+// ScanNow scans unless a scan is already running.
+func (e *Engine) ScanNow(ctx context.Context) {
 	e.mu.Lock()
 	if e.busy {
 		e.mu.Unlock()
-		return true
+		return
 	}
 	e.busy = true
 	e.mu.Unlock()
@@ -144,14 +137,19 @@ func (e *Engine) ScanNow(ctx context.Context) bool {
 		e.log.Error("scan failed", "err", err)
 		if ctx.Err() == nil { // not just shutting down
 			e.recordFailure(ctx, err)
+			e.mu.Lock()
+			if e.retry != nil {
+				e.retry.Stop() // one pending retry, however many scans fail
+			}
+			e.retry = time.AfterFunc(e.retryEvery, e.Trigger)
+			e.mu.Unlock()
 		}
-		return false
+		return
 	}
 	snap.DurationMs = time.Since(start).Milliseconds()
 	toNotify := e.commit(ctx, snap)
 	go e.sendFindings(ctx, snap, toNotify)
 	e.log.Info("scan complete", "score", snap.Score, "findings", len(snap.Findings), "containers", len(snap.Containers), "ms", snap.DurationMs)
-	return true
 }
 
 // announceFailureAfter leaves time for a Docker restart before anyone is alerted.
@@ -274,10 +272,18 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 		imgCache[id] = &im
 		return &im
 	}
+	warn := func(what string, err error) { // for the parallel steps
+		imu.Lock()
+		snap.Errors = append(snap.Errors, what+": "+err.Error())
+		imu.Unlock()
+	}
 	ins := make([]inspected, len(list))
 	parallel(len(list), 4, func(i int) {
 		c, err := e.dc.InspectContainer(ctx, list[i].ID)
 		if err != nil {
+			if !docker.Gone(err) {
+				warn("inspect container "+list[i].ID, err)
+			}
 			return
 		}
 		ins[i] = inspected{c: c, img: getImg(c.Image)}
@@ -338,6 +344,8 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 			}
 			f, seen := scan.ProcessRules(c, top.Commands(), base, learning)
 			rts[i].f, rts[i].seen = append(rts[i].f, f...), seen
+		} else if !docker.Gone(err) {
+			warn("processes of "+name, err)
 		}
 		if s, err := e.dc.Stats(ctx, c.ID); err == nil {
 			rts[i].cpu, rts[i].mem = s.CPUPercent(), s.MemPercent()
@@ -414,66 +422,6 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 			}
 		}
 	}
-
-	// Runtime alerts count against posture until acknowledged. Repeats share one
-	// finding, named after the oldest so that its age keeps counting.
-	e.st.View(func(s *store.State) {
-		type group struct {
-			first, last model.Alert
-			sev         model.Severity
-			n           int
-		}
-		groups := map[string]*group{}
-		var order []*group
-		for _, a := range s.Alerts {
-			if a.Acked || a.Severity.Rank() == 0 {
-				continue
-			}
-			key := a.Container + "|" + a.Title
-			g := groups[key]
-			if g == nil {
-				g = &group{first: a, last: a, sev: a.Severity}
-				groups[key] = g
-				order = append(order, g)
-			}
-			g.n++
-			if a.Time.Before(g.first.Time) {
-				g.first = a
-			}
-			if a.Time.After(g.last.Time) {
-				g.last = a
-			}
-			if a.Severity.Rank() > g.sev.Rank() {
-				g.sev = a.Severity
-			}
-		}
-		for _, g := range order {
-			a := g.last
-			times := ""
-			if g.n > 1 {
-				times = fmt.Sprintf("%d times, latest ", g.n)
-			}
-			tt, target := model.TargetContainer, a.Container
-			cid := ""
-			for _, x := range all {
-				if x.c.DisplayName() == a.Container {
-					cid = x.c.ID
-				}
-			}
-			if cid == "" {
-				tt, target = model.TargetHost, "host:"+orHost(info.Name)
-				if a.Container != "" {
-					target = a.Container
-				}
-			}
-			findings = append(findings, model.Finding{
-				ID: model.MakeID("alert", g.first.ID, ""), Rule: "runtime-alert", Category: model.CatRuntime, Severity: g.sev,
-				Title: "Unreviewed alert: " + a.Title, Detail: a.Detail + " (" + a.Source + ", " + times + a.Time.Format(time.RFC3339) + ")",
-				Remediation: "Review it on the Runtime page and acknowledge it once explained.",
-				TargetType:  tt, Target: target, TargetID: cid,
-			})
-		}
-	})
 
 	// Views.
 	for i, x := range all {
@@ -553,6 +501,7 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 		Kernel: info.KernelVersion, Arch: info.Architecture, CPUs: info.NCPU, MemTotal: info.MemTotal, Containers: info.Containers,
 		Running: info.ContainersRunning, Images: info.Images, StorageDriver: info.Driver, SecurityOpts: info.SecurityOptions,
 		Reclaimable: reclaim, ImagesSize: total}
+	e.st.View(func(s *store.State) { findings = append(findings, scan.AlertFindings(s.Alerts, snap)...) })
 
 	// Persist caches and baselines.
 	err = e.st.Update(func(s *store.State) {
@@ -595,12 +544,13 @@ func (e *Engine) commit(ctx context.Context, snap *model.Snapshot) []model.Findi
 		for i := range snap.Findings {
 			f := &snap.Findings[i]
 			live[f.ID] = true
-			if t, ok := s.FirstSeen[f.ID]; ok {
-				f.FirstSeen = t
-			} else {
+			if f.FirstSeen.IsZero() { // alerts bring their own
 				f.FirstSeen = snap.ScannedAt
-				s.FirstSeen[f.ID] = snap.ScannedAt
+				if t, ok := s.FirstSeen[f.ID]; ok {
+					f.FirstSeen = t
+				}
 			}
+			s.FirstSeen[f.ID] = f.FirstSeen
 			f.LastSeen = snap.ScannedAt
 			if _, ok := s.Suppressed[f.ID]; ok {
 				f.Suppressed = true
@@ -710,6 +660,7 @@ func (e *Engine) AddAlert(ctx context.Context, a model.Alert) {
 
 func (e *Engine) watchEvents(ctx context.Context) {
 	backoff := time.Second
+	var start time.Time
 	var last int64     // time of the newest event seen, in ns
 	var lost time.Time // when the previous stream ended
 	for ctx.Err() == nil {
@@ -721,7 +672,7 @@ func (e *Engine) watchEvents(ctx context.Context) {
 		}
 		connected := false
 		opened := func() {
-			connected = true
+			connected, start = true, time.Now()
 			if gap := time.Since(lost); !lost.IsZero() && gap >= time.Minute {
 				// Docker only remembers recent events, and none from before its own restart.
 				e.AddAlert(ctx, model.Alert{ID: model.MakeID("events-gap", lost.String(), ""), Time: e.now(), Severity: model.SevInfo, Source: "keelwatch",
@@ -756,6 +707,9 @@ func (e *Engine) watchEvents(ctx context.Context) {
 		}
 		if connected {
 			lost = time.Now()
+			if lost.Sub(start) > time.Minute { // a proxy closing a quiet stream is not a failure
+				backoff = time.Second
+			}
 		}
 		select {
 		case <-time.After(backoff):

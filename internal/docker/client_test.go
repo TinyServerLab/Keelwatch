@@ -16,6 +16,10 @@ func TestPublishedPorts(t *testing.T) {
 			"[{80/tcp 127.0.0.1 32769 true}]"},
 		{"random, stopped", `{"HostConfig":{"PortBindings":{"80/tcp":[{"HostIp":"","HostPort":""}]}}}`,
 			"[{80/tcp 0.0.0.0  true}]"},
+		{"fixed on localhost and random on all", `{"HostConfig":{"PortBindings":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8086"},{"HostIp":"","HostPort":""}]}},"NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8086"},{"HostIp":"0.0.0.0","HostPort":"32770"},{"HostIp":"::","HostPort":"32770"}]}}}`,
+			"[{80/tcp 0.0.0.0 32770 true} {80/tcp 127.0.0.1 8086 false}]"},
+		{"IPv6 only", `{"NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"32771"},{"HostIp":"::","HostPort":"32772"}]}}}`,
+			"[{80/tcp 127.0.0.1 32771 true} {80/tcp :: 32772 true}]"},
 	} {
 		var ct ContainerJSON
 		if err := json.Unmarshal([]byte(c.json), &ct); err != nil {

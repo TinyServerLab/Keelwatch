@@ -21,6 +21,7 @@ func TestAlertsCountUntilAcknowledged(t *testing.T) {
 		s.Alerts = []model.Alert{
 			alert("new", "shell", model.SevMedium, time.Hour),
 			alert("old", "shell", model.SevHigh, 72*time.Hour),
+			{ID: "hostwide", Title: "module loaded", Severity: model.SevMedium, Source: "falco", Time: now},
 			alert("low", "notice", model.SevLow, 48*time.Hour),
 			alert("info", "fyi", model.SevInfo, time.Hour),
 		}
@@ -40,9 +41,20 @@ func TestAlertsCountUntilAcknowledged(t *testing.T) {
 		return out
 	}
 	fs := found()
-	shell := fs[model.MakeID("alert", "old", "")]
-	if len(fs) != 2 || shell.Severity != model.SevHigh || !strings.Contains(shell.Detail, "2 times") {
-		t.Errorf("want one finding for both shells and one for the notice: %+v", fs)
+	shell := fs[model.MakeID("alert", "new", "")]
+	if len(fs) != 3 || fs[model.MakeID("alert", "hostwide", "")].Target != "host:pi" || shell.Severity != model.SevHigh || !strings.Contains(shell.Detail, "2 times") || !shell.FirstSeen.Equal(now.Add(-72*time.Hour)) {
+		t.Errorf("want one finding for both shells, one for the notice and one for the host: %+v", fs)
+	}
+	// Accepting what is there must not hide what happens next.
+	_ = st.Update(func(s *store.State) { s.Suppressed[shell.ID] = "that was me" })
+	if f := found()[shell.ID]; !f.Suppressed {
+		t.Errorf("suppressed alert still counts: %+v", f)
+	}
+	_ = st.Update(func(s *store.State) {
+		s.Alerts = append(s.Alerts, alert("next", "shell", model.SevCritical, time.Minute))
+	})
+	if f := found()[model.MakeID("alert", "next", "")]; f.Suppressed || f.Severity != model.SevCritical {
+		t.Errorf("new critical alert hidden by an old suppression: %+v", f)
 	}
 	_ = st.Update(func(s *store.State) {
 		for i := range s.Alerts {
