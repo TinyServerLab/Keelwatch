@@ -171,4 +171,4 @@ Multi-host agents and fleet view · private-registry credentials · CIS host che
 
 ## License
 
-AGPL-3.0 (add the `LICENSE` file before publishing).
+[AGPL-3.0](LICENSE)
