@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -74,6 +75,9 @@ func TestFailedChecks(t *testing.T) {
 		snap, err := e.ScanOnce(context.Background())
 		if err != nil {
 			t.Fatal(err)
+		}
+		if warned := strings.Contains(strings.Join(snap.Errors, "\n"), "CVE scan failed for "); warned != f.fail {
+			t.Errorf("CVE scans fail: %v, but report warnings are %q", f.fail, snap.Errors)
 		}
 		out := map[string]model.Finding{}
 		for _, x := range snap.Findings {

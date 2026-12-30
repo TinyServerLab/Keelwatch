@@ -137,7 +137,7 @@ Falco events appear on the **Runtime** page and count against the score until ac
 ```bash
 keelwatch scan                    # human-readable report
 keelwatch scan --json > report.json
-keelwatch scan --fail-on critical # exit code 3 if any critical finding exists
+keelwatch scan --fail-on critical # exit code 3 if any critical finding exists, 4 if part of the scan failed
 ```
 
 ## Using it day to day

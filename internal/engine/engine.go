@@ -404,6 +404,9 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 		findings = append(findings, scan.UpdateRules(r.ref, r.id, updates[r.ref], created, now)...)
 		if s := scans[r.id]; s != nil {
 			findings = append(findings, scan.ImageScanRules(s)...)
+			if msg := s.Error + s.LastError; msg != "" { // only one of them is set
+				snap.Errors = append(snap.Errors, "CVE scan failed for "+r.ref+": "+msg)
+			}
 		}
 		if e.CVEEnabled() {
 			if s := scans[r.id]; s == nil || due(now, s.ScannedAt, s.FailedAt, s.Error != "", e.cfg.CVETTL) {
