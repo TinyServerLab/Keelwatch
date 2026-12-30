@@ -307,3 +307,15 @@ func TestDebt(t *testing.T) {
 		t.Errorf("per-finding flags wrong: %+v", fs[:4])
 	}
 }
+
+func TestPatchReportedNextToMajorUpdate(t *testing.T) {
+	st := &model.UpdateStatus{NewestTag: "2.0.0", Bump: "major", LineTag: "1.4.9", LineBump: "patch"}
+	got := map[string]model.Severity{}
+	ids := map[string]bool{}
+	for _, f := range UpdateRules("app:1.4.1", "id", st, time.Time{}, time.Now()) {
+		got[f.Title], ids[f.ID] = f.Severity, true
+	}
+	if got["Patch update available: 1.4.9"] != model.SevMedium || got["Major update available: 2.0.0"] != model.SevLow || len(ids) != 2 {
+		t.Errorf("got %v with %d ids", got, len(ids))
+	}
+}

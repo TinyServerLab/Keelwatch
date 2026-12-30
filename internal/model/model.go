@@ -168,7 +168,9 @@ type UpdateStatus struct {
 	Error      string    `json:"error,omitempty"`
 	DigestNew  bool      `json:"digestNew"` // same tag, newer image pushed
 	NewestTag  string    `json:"newestTag,omitempty"`
-	Bump       string    `json:"bump,omitempty"` // patch|minor|major
+	Bump       string    `json:"bump,omitempty"`    // patch|minor|major
+	LineTag    string    `json:"lineTag,omitempty"` // newest update on the version line in use, when NewestTag is further away
+	LineBump   string    `json:"lineBump,omitempty"`
 	RemoteDigs string    `json:"remoteDigest,omitempty"`
 	// Set when a later check failed and this older result was kept.
 	LastError string    `json:"lastError,omitempty"`

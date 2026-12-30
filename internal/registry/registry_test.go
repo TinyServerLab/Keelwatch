@@ -36,3 +36,28 @@ func TestNewestTag(t *testing.T) {
 		t.Error("latest is not a version")
 	}
 }
+
+// The patch for the version line in use must not be hidden by a newer minor or major version.
+func TestSameLineUpdate(t *testing.T) {
+	for _, c := range []struct {
+		cur                          string
+		tags                         []string
+		newest, bump, line, lineBump string
+	}{
+		{"1.4.1", []string{"1.4.1", "1.4.9", "1.5.0", "2.0.0"}, "2.0.0", "major", "1.4.9", "patch"},
+		{"1.4.1", []string{"1.5.2", "2.0.0"}, "2.0.0", "major", "1.5.2", "minor"},
+		{"16.2", []string{"16.6", "17.0"}, "17.0", "major", "16.6", "minor"},
+		{"1.4.1", []string{"1.4.9"}, "1.4.9", "patch", "", ""},
+		{"1.4.1", []string{"2.0.0"}, "2.0.0", "major", "", ""},
+	} {
+		cur, _ := parseVersion(c.cur)
+		newest, bump := newestTag(cur, c.tags)
+		line, lineBump := sameLineTag(cur, c.tags)
+		if line == newest {
+			line, lineBump = "", ""
+		}
+		if newest != c.newest || bump != c.bump || line != c.line || lineBump != c.lineBump {
+			t.Errorf("%s of %v: newest %s (%s), same line %s (%s)", c.cur, c.tags, newest, bump, line, lineBump)
+		}
+	}
+}

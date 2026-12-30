@@ -20,17 +20,21 @@ func UpdateRules(ref, imageID string, st *model.UpdateStatus, created time.Time,
 				"The registry has a newer image for `"+ref+"` than the one running. Rebuilt images usually carry OS security patches.",
 				fix, "remote "+short(st.RemoteDigs))
 		}
-		switch st.Bump {
-		case "patch":
-			b.add("version-behind", model.CatOutdated, model.SevMedium, "",
-				"Patch update available: "+st.NewestTag, "Patch releases are usually bug and security fixes and safe to apply.", fix, "newest "+st.NewestTag)
-		case "minor":
-			b.add("version-behind", model.CatOutdated, model.SevLow, "",
-				"Minor update available: "+st.NewestTag, "A newer minor version exists.", fix, "newest "+st.NewestTag)
-		case "major":
-			b.add("version-behind", model.CatOutdated, model.SevLow, "",
-				"Major update available: "+st.NewestTag, "A new major version exists. The current line may stop getting security fixes.", fix, "newest "+st.NewestTag)
+		behind := func(disc, bump, tag string) {
+			switch bump {
+			case "patch":
+				b.addD("version-behind", disc, model.CatOutdated, model.SevMedium, "",
+					"Patch update available: "+tag, "Patch releases are usually bug and security fixes and safe to apply.", fix, "newest "+tag)
+			case "minor":
+				b.addD("version-behind", disc, model.CatOutdated, model.SevLow, "",
+					"Minor update available: "+tag, "A newer minor version exists.", fix, "newest "+tag)
+			case "major":
+				b.addD("version-behind", disc, model.CatOutdated, model.SevLow, "",
+					"Major update available: "+tag, "A new major version exists. The current line may stop getting security fixes.", fix, "newest "+tag)
+			}
 		}
+		behind("", st.Bump, st.NewestTag)
+		behind("same-line", st.LineBump, st.LineTag)
 	}
 	if !created.IsZero() {
 		age := now.Sub(created)
