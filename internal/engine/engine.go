@@ -520,7 +520,10 @@ func (e *Engine) scan(ctx context.Context) (*model.Snapshot, error) {
 					bl.Processes[p] = true
 				}
 			}
-			bl.Scans++
+			if !within(now, bl.LastScan, min(e.cfg.ScanInterval, 30*time.Minute)) {
+				bl.Scans++
+				bl.LastScan = now
+			}
 		}
 	})
 	if err != nil {
@@ -567,8 +570,14 @@ func (e *Engine) commit(ctx context.Context, snap *model.Snapshot) []model.Findi
 				counts[f.Severity]++
 			}
 		}
-		s.History = append(s.History, model.HistoryPoint{Time: snap.ScannedAt, Score: snap.Score, Counts: counts,
-			Overdue: snap.Debt.Overdue, DebtDays: snap.Debt.DebtDays})
+		point := model.HistoryPoint{Time: snap.ScannedAt, Score: snap.Score, Counts: counts,
+			Overdue: snap.Debt.Overdue, DebtDays: snap.Debt.DebtDays}
+		if n := len(s.History); n > 0 && within(snap.ScannedAt, s.History[n-1].Time, e.cfg.ScanInterval) {
+			point.Time = s.History[n-1].Time // an extra scan updates the current point
+			s.History[n-1] = point
+		} else {
+			s.History = append(s.History, point)
+		}
 		s.Snapshot = snap
 	})
 	if e.cfg.AfterCommit != nil {
@@ -676,6 +685,13 @@ func (e *Engine) watchEvents(ctx context.Context) {
 			backoff *= 2
 		}
 	}
+}
+
+// within reports whether now is in the same scan interval as last. Docker events
+// can start many scans per interval; the ticker may be slightly early.
+func within(now, last time.Time, interval time.Duration) bool {
+	d := now.Sub(last)
+	return d >= 0 && d < interval*9/10
 }
 
 // retryAfter is how soon a failed registry check or CVE scan is tried again.

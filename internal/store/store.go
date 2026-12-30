@@ -53,7 +53,8 @@ type AgentInfo struct {
 type Baseline struct {
 	Image     string          `json:"image"`
 	Processes map[string]bool `json:"processes"`
-	Scans     int             `json:"scans"`
+	Scans     int             `json:"scans"`             // at most one per scan interval
+	LastScan  time.Time       `json:"lastScan,omitzero"` // when Scans last went up
 }
 
 type Store struct {
